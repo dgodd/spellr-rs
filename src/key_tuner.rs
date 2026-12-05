@@ -31,7 +31,7 @@ impl NaiveBayes {
     pub fn load(library: &Library, heuristic_weight: i32) -> NaiveBayes {
         let text = library
             .read(&library.classifier_data())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .map(|bytes| String::from_utf8_lossy(bytes.as_ref()).into_owned())
             .unwrap_or_default();
         let document = yaml::parse(&text);
         let num_classes = document

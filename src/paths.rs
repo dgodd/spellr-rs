@@ -2,6 +2,7 @@
 // SPELLR_LIB names one.
 
 use crate::embedded;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -18,10 +19,10 @@ impl Library {
         }
     }
 
-    pub fn read(&self, relative: &str) -> Option<Vec<u8>> {
+    pub fn read(&self, relative: &str) -> Option<Cow<'static, [u8]>> {
         match self {
-            Library::Embedded => embedded::embedded(relative).map(|bytes| bytes.to_vec()),
-            Library::Disk(root) => std::fs::read(root.join(relative)).ok(),
+            Library::Embedded => embedded::embedded(relative).map(Cow::Borrowed),
+            Library::Disk(root) => std::fs::read(root.join(relative)).ok().map(Cow::Owned),
         }
     }
 

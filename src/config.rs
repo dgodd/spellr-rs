@@ -114,7 +114,7 @@ impl Config {
 
         let defaults = library
             .read(&library.default_config())
-            .map(|bytes| yaml::parse(&String::from_utf8_lossy(&bytes)))
+            .map(|bytes| yaml::parse(&String::from_utf8_lossy(bytes.as_ref())))
             .unwrap_or(Yaml::Null);
         let project = std::fs::read(&config_file)
             .ok()

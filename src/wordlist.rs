@@ -3,18 +3,33 @@
 
 use crate::normalize::spellr_normalize;
 use crate::paths::Library;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
 pub struct Flat {
-    text: String,
+    text: Cow<'static, str>,
     offsets: Vec<usize>,
     words: OnceLock<Vec<String>>,
 }
 
 impl Flat {
-    fn new(text: String) -> Flat {
+    fn from_bytes(bytes: Cow<'static, [u8]>) -> Flat {
+        let text = match bytes {
+            Cow::Borrowed(slice) => match std::str::from_utf8(slice) {
+                Ok(text) => Cow::Borrowed(text),
+                Err(_) => Cow::Owned(String::from_utf8_lossy(slice).into_owned()),
+            },
+            Cow::Owned(vector) => match String::from_utf8(vector) {
+                Ok(text) => Cow::Owned(text),
+                Err(error) => Cow::Owned(String::from_utf8_lossy(error.as_bytes()).into_owned()),
+            },
+        };
+        Flat::new(text)
+    }
+
+    fn new(text: Cow<'static, str>) -> Flat {
         let mut offsets = Vec::new();
         if !text.is_empty() {
             offsets.push(0);
@@ -129,21 +144,17 @@ impl Wordlist {
         }
     }
 
-    fn read(&self) -> Option<Vec<u8>> {
+    fn read(&self) -> Option<Cow<'static, [u8]>> {
         match &self.source {
             Source::Bundled { library, relative } => library.read(relative),
-            Source::Project { path } => std::fs::read(path).ok(),
+            Source::Project { path } => std::fs::read(path).ok().map(Cow::Owned),
         }
     }
 
     pub fn flat(&self) -> Option<Arc<Flat>> {
         match &self.cache {
             Cache::Once(cell) => cell
-                .get_or_init(|| {
-                    self.read().map(|bytes| {
-                        Arc::new(Flat::new(String::from_utf8_lossy(&bytes).into_owned()))
-                    })
-                })
+                .get_or_init(|| self.read().map(|bytes| Arc::new(Flat::from_bytes(bytes))))
                 .clone(),
             Cache::Project(lock) => {
                 if let Ok(read) = lock.read() {
@@ -151,9 +162,7 @@ impl Wordlist {
                         return Some(flat.clone());
                     }
                 }
-                let loaded = self
-                    .read()
-                    .map(|bytes| Arc::new(Flat::new(String::from_utf8_lossy(&bytes).into_owned())));
+                let loaded = self.read().map(|bytes| Arc::new(Flat::from_bytes(bytes)));
                 if let Ok(mut write) = lock.write() {
                     *write = loaded.clone();
                 }
@@ -209,7 +218,7 @@ impl Wordlist {
         std::fs::write(path, &text)?;
         if let Cache::Project(lock) = &self.cache {
             if let Ok(mut write) = lock.write() {
-                *write = Some(Arc::new(Flat::new(text)));
+                *write = Some(Arc::new(Flat::new(Cow::Owned(text))));
             }
         }
         Ok(())
