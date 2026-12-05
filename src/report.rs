@@ -108,10 +108,15 @@ pub fn export_data(data: &ReportData) -> FileReport {
         filenames: data
             .filenames
             .iter()
-            .cloned()
+            .map(String::as_str)
             .collect::<Vec<_>>()
             .join("\n"),
-        words: data.words.iter().cloned().collect::<Vec<_>>().join("\n"),
+        words: data
+            .words
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 

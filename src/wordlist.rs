@@ -202,11 +202,8 @@ impl Wordlist {
                     .collect()
             })
             .unwrap_or_default();
-        if !words.contains(&normalized) {
-            match words.binary_search(&normalized) {
-                Ok(_) => {}
-                Err(index) => words.insert(index, normalized),
-            }
+        if let Err(index) = words.binary_search(&normalized) {
+            words.insert(index, normalized);
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

@@ -213,6 +213,9 @@ impl Config {
                 }
             }
         }
+        // Biggest first so a known word usually short-circuits in `known_in`.
+        // Asking for the size loads the wordlist, trading laziness for that
+        // ordering.
         result.sort_by_key(|wordlist| std::cmp::Reverse(wordlist.size()));
         result
     }

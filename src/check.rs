@@ -68,7 +68,7 @@ fn run_parallel(
         handles.push(thread::spawn(move || {
             let mut reports = Vec::new();
             loop {
-                let index = next.fetch_add(1, Ordering::SeqCst);
+                let index = next.fetch_add(1, Ordering::Relaxed);
                 if index >= files.len() {
                     break;
                 }
