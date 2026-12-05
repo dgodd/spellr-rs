@@ -183,3 +183,136 @@ fn parallel_and_serial_report_the_same_errors() {
     assert_eq!(parallel.status.code(), serial.status.code());
     assert_eq!(stdout(&parallel), stdout(&serial));
 }
+
+#[test]
+fn autocorrect_leaves_an_unfixable_word_alone() {
+    let directory = temp_dir("cli-autocorrect-unfixable");
+    let file = directory.join("typo.txt");
+    fs::write(&file, "qwzxqwzx\n").expect("write the fixture");
+    let output = spellr(&directory, &["--autocorrect", "typo.txt"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "qwzxqwzx\n");
+    assert!(stdout(&output).contains("qwzxqwzx"));
+}
+
+#[test]
+fn skips_invalid_utf8_files() {
+    let directory = temp_dir("cli-invalid-utf8");
+    fs::write(directory.join("invalid.txt"), [0xff, 0xfe, 0x00]).expect("write the fixture");
+    fs::write(directory.join("typo.txt"), "wrod\n").expect("write the fixture");
+    let output = spellr(&directory, &["--wordlist"]);
+    assert_eq!(output.status.code(), Some(1));
+    let errors = stderr(&output);
+    assert!(
+        errors.contains("Skipped unreadable file:"),
+        "stderr: {errors}"
+    );
+    assert!(errors.contains("invalid.txt"), "stderr: {errors}");
+    assert!(stdout(&output).contains("wrod"));
+}
+
+#[cfg(unix)]
+#[test]
+fn skips_symlinks_to_directories_and_missing_targets() {
+    let directory = temp_dir("cli-symlinks");
+    fs::create_dir(directory.join("target")).expect("create the target");
+    std::os::unix::fs::symlink(directory.join("target"), directory.join("dir-link"))
+        .expect("link a directory");
+    std::os::unix::fs::symlink(directory.join("missing"), directory.join("dead-link"))
+        .expect("link a missing path");
+    fs::write(directory.join("typo.txt"), "wrod\n").expect("write the fixture");
+    let output = spellr(&directory, &["--wordlist"]);
+    assert_eq!(output.status.code(), Some(1));
+    let errors = stderr(&output);
+    assert!(errors.contains("dir-link"), "stderr: {errors}");
+    assert!(errors.contains("dead-link"), "stderr: {errors}");
+}
+
+#[test]
+fn version_flags_and_extra_arguments() {
+    let directory = temp_dir("cli-version-flags");
+    let expected = format!("{}\n", env!("CARGO_PKG_VERSION"));
+    for arguments in [
+        &["-v"][..],
+        &["-vi"][..],
+        &["-v", "--version"][..],
+        &["--version", "--interactive"][..],
+    ] {
+        let output = spellr(&directory, arguments);
+        assert!(output.status.success(), "{arguments:?}");
+        assert_eq!(stdout(&output), expected, "{arguments:?}");
+    }
+}
+
+#[test]
+fn double_dash_treats_the_rest_as_files() {
+    let directory = temp_dir("cli-double-dash");
+    fs::write(directory.join("--quiet"), "wrod\n").expect("write the fixture");
+    let output = spellr(&directory, &["--", "--quiet"]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stdout(&output);
+    assert!(text.contains("--quiet"), "stdout: {text}");
+    assert!(text.contains("wrod"), "stdout: {text}");
+}
+
+#[test]
+fn config_can_be_given_in_several_forms() {
+    let directory = temp_dir("cli-config-forms");
+    fs::write(directory.join(".spellr.yml"), "word_minimum_length: 2\n").expect("write the config");
+    fs::write(directory.join("words.txt"), "qx zq\n").expect("write the fixture");
+    for arguments in [
+        &["-c", ".spellr.yml", "words.txt"][..],
+        &["-c.spellr.yml", "words.txt"][..],
+        &["--config=.spellr.yml", "words.txt"][..],
+    ] {
+        let output = spellr(&directory, arguments);
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}");
+        assert!(stdout(&output).contains("qx"), "{arguments:?}");
+    }
+}
+
+#[test]
+fn rejects_unknown_options_and_a_missing_config_argument() {
+    let directory = temp_dir("cli-option-errors");
+    let unknown = spellr(&directory, &["--nope"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(stdout(&unknown).is_empty());
+    assert!(stderr(&unknown).contains("invalid option: --nope"));
+
+    let missing = spellr(&directory, &["-c"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stderr(&missing).contains("missing argument: -c"));
+}
+
+#[test]
+fn languages_apply_by_extension_and_hashbang() {
+    let directory = temp_dir("cli-languages");
+    let body = "\"string\".casecmp \"STRING\"\n";
+    fs::write(directory.join("test.rb"), body).expect("write the fixture");
+    fs::write(
+        directory.join("test_env_ruby"),
+        format!("#!/usr/bin/env ruby\n{body}"),
+    )
+    .expect("write the fixture");
+    fs::write(
+        directory.join("test_bin_ruby"),
+        format!("#!/bin/ruby\n{body}"),
+    )
+    .expect("write the fixture");
+    fs::write(directory.join("test_control.txt"), body).expect("write the fixture");
+    fs::write(directory.join("test_control_no_ext"), body).expect("write the fixture");
+    fs::write(directory.join("empty_no_ext"), "").expect("write the fixture");
+
+    let output = spellr(&directory, &[]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = stdout(&output);
+    for ruby_file in ["test.rb", "test_env_ruby", "test_bin_ruby"] {
+        assert!(!text.contains(&format!("{ruby_file}:")), "stdout: {text}");
+    }
+    for text_file in ["test_control.txt", "test_control_no_ext"] {
+        assert!(text.contains(&format!("{text_file}:")), "stdout: {text}");
+    }
+    let errors = stderr(&output);
+    assert!(errors.contains("6 files checked"), "stderr: {errors}");
+    assert!(errors.contains("2 errors found"), "stderr: {errors}");
+}

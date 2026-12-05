@@ -160,3 +160,109 @@ fn walk_all(directory: &Path, result: &mut Vec<PathBuf>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::test_support::temp_dir;
+
+    fn setup(name: &str) -> PathBuf {
+        let dir = temp_dir(name);
+        for file in ["foo.rb", "foo/bar.txt", "spec/foo_spec.rb"] {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).expect("create the directory");
+            std::fs::write(path, "").expect("write the fixture");
+        }
+        dir
+    }
+
+    fn relative(dir: &Path, patterns: &[&str]) -> Vec<String> {
+        let config = Config::new(dir.to_path_buf(), None);
+        relative_with(&config, patterns)
+    }
+
+    fn relative_with(config: &Config, patterns: &[&str]) -> Vec<String> {
+        let patterns: Vec<String> = patterns.iter().map(|pattern| pattern.to_string()).collect();
+        let mut result: Vec<String> = list(&patterns, config)
+            .iter()
+            .map(|file| file.relative_path().to_string())
+            .collect();
+        result.sort();
+        result
+    }
+
+    #[test]
+    fn lists_everything() {
+        let dir = setup("file-list-all");
+        assert_eq!(
+            relative(&dir, &[]),
+            vec!["foo.rb", "foo/bar.txt", "spec/foo_spec.rb"]
+        );
+    }
+
+    #[test]
+    fn filters_with_a_glob() {
+        let dir = setup("file-list-glob");
+        assert_eq!(
+            relative(&dir, &["*.rb"]),
+            vec!["foo.rb", "spec/foo_spec.rb"]
+        );
+        assert_eq!(relative(&dir, &["*_spec.rb"]), vec!["spec/foo_spec.rb"]);
+    }
+
+    #[test]
+    fn honours_gitignore_including_a_negation() {
+        let dir = setup("file-list-gitignore");
+        std::fs::write(dir.join(".gitignore"), "foo*\n!spec/foo*\n").expect("write .gitignore");
+        assert_eq!(relative(&dir, &[]), vec![".gitignore", "spec/foo_spec.rb"]);
+    }
+
+    #[test]
+    fn honours_excludes() {
+        let dir = setup("file-list-excludes");
+        std::fs::write(
+            dir.join(".spellr.yml"),
+            "excludes:\n  - foo.rb\n  - '*.txt'\n",
+        )
+        .expect("write the config");
+        assert_eq!(relative(&dir, &[]), vec![".spellr.yml", "spec/foo_spec.rb"]);
+    }
+
+    #[test]
+    fn suppress_file_rules_lists_everything_again() {
+        let dir = setup("file-list-suppress");
+        std::fs::write(
+            dir.join(".spellr.yml"),
+            "excludes:\n  - foo.rb\n  - '*.txt'\n",
+        )
+        .expect("write the config");
+        let mut config = Config::new(dir.clone(), None);
+        config.suppress_file_rules = true;
+        assert_eq!(
+            relative_with(&config, &[]),
+            vec![".spellr.yml", "foo.rb", "foo/bar.txt", "spec/foo_spec.rb"]
+        );
+    }
+
+    #[test]
+    fn default_exclusions_apply_to_an_explicit_path() {
+        let dir = temp_dir("file-list-default");
+        std::fs::create_dir_all(dir.join(".git")).expect("create .git");
+        std::fs::write(dir.join(".git/COMMIT_EDITMSG"), "").expect("write the fixture");
+        assert!(relative(&dir, &[".git/COMMIT_EDITMSG"]).is_empty());
+        let mut config = Config::new(dir.clone(), None);
+        config.suppress_file_rules = true;
+        assert_eq!(
+            relative_with(&config, &[".git/COMMIT_EDITMSG"]),
+            vec![".git/COMMIT_EDITMSG"]
+        );
+    }
+
+    #[test]
+    fn accepts_an_absolute_path() {
+        let dir = setup("file-list-absolute");
+        let absolute = dir.join("foo.rb").to_string_lossy().into_owned();
+        assert_eq!(relative(&dir, &[&absolute]), vec!["foo.rb"]);
+    }
+}

@@ -401,4 +401,37 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn wordlists_for_a_file_are_unique() {
+        let dir = crate::test_support::temp_dir("config-wordlists");
+        let ruby = dir.join("example.rb");
+        let text = dir.join("example.txt");
+        std::fs::write(&ruby, "").expect("write the ruby fixture");
+        std::fs::write(&text, "").expect("write the text fixture");
+        let config = Config::new(dir.clone(), None);
+
+        let ruby_file = crate::file::File::new(ruby, dir.clone());
+        let ruby_labels: Vec<String> = config
+            .wordlists_for(&ruby_file)
+            .iter()
+            .map(|wordlist| wordlist.label.clone())
+            .collect();
+        assert!(ruby_labels.iter().any(|label| label.ends_with("ruby.txt")));
+        assert!(ruby_labels
+            .iter()
+            .any(|label| label.ends_with("english.txt")));
+        let mut unique = ruby_labels.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), ruby_labels.len());
+
+        let text_file = crate::file::File::new(text, dir);
+        let text_labels: Vec<String> = config
+            .wordlists_for(&text_file)
+            .iter()
+            .map(|wordlist| wordlist.label.clone())
+            .collect();
+        assert!(!text_labels.iter().any(|label| label.ends_with("ruby.txt")));
+    }
 }

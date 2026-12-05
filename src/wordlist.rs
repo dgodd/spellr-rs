@@ -225,3 +225,46 @@ impl Wordlist {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::temp_dir;
+
+    #[test]
+    fn a_missing_wordlist_contains_nothing() {
+        let path = temp_dir("wordlist-missing").join("wordlist");
+        let wordlist = Wordlist::project(path, "test".to_string());
+        assert!(!wordlist.includes_normalized("bar"));
+        assert_eq!(wordlist.size(), 0);
+    }
+
+    #[test]
+    fn membership_is_normalised_and_cached() {
+        let dir = temp_dir("wordlist-membership");
+        let path = dir.join("wordlist");
+        std::fs::write(&path, "bar\nfoo\n").expect("write the wordlist");
+        let wordlist = Wordlist::project(path, "test".to_string());
+        for _ in 0..2 {
+            assert!(wordlist.includes_normalized("bar"));
+            assert!(wordlist.includes_normalized(&spellr_normalize("BAR")));
+            assert!(!wordlist.includes_normalized("baz"));
+            assert!(!wordlist.includes_normalized(&spellr_normalize("BAZ")));
+        }
+    }
+
+    #[test]
+    fn adding_creates_the_file_and_keeps_it_sorted() {
+        let dir = temp_dir("wordlist-add");
+        let path = dir.join("nested").join("wordlist");
+        let wordlist = Wordlist::project(path.clone(), "test".to_string());
+        wordlist.add_word("zzz").expect("add zzz");
+        wordlist.add_word("aaa").expect("add aaa");
+        wordlist.add_word("MMM").expect("add MMM");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read the wordlist"),
+            "aaa\nmmm\nzzz\n"
+        );
+        assert!(wordlist.includes_normalized("mmm"));
+    }
+}

@@ -17,11 +17,13 @@ b'm
 b'p
 b'x
 b'z
+baz
 bcdfghjklmnpqrstvwxyz
 behaviour
 bool
 buf
 caf
+casecmp
 cfg
 changelog
 cli
@@ -35,6 +37,7 @@ ctrl
 cwd
 czf
 damerau
+dedup
 deref
 devnull
 diffing
@@ -42,6 +45,7 @@ dirs
 dockerfile
 downcase
 dyn
+editmsg
 elp
 enum
 env
@@ -89,6 +93,7 @@ powi
 precompile
 prg
 pwd
+qwzxqwzx
 readme
 rsplit
 rustfmt
@@ -102,6 +107,7 @@ stdin
 stdout
 struct
 symlink
+symlinks
 tarball
 teh
 tempfile
@@ -116,6 +122,7 @@ txt
 ubcdfghjklmnpqrstvwxyz
 uname
 unescape
+unfixable
 upcase
 uploader
 urls
