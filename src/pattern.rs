@@ -7,6 +7,8 @@ struct Rule {
     directory_only: bool,
     shebang: Option<String>,
     pattern: String,
+    /// The pattern compiled once, so matching does not collect it again.
+    pattern_chars: Vec<char>,
     anchored: bool,
 }
 
@@ -39,6 +41,7 @@ impl PatternSet {
                 directory_only: false,
                 shebang: Some(shebang.to_string()),
                 pattern: String::new(),
+                pattern_chars: Vec::new(),
                 anchored: false,
             });
             return;
@@ -69,6 +72,7 @@ impl PatternSet {
             directory_only,
             shebang: None,
             pattern: text.to_string(),
+            pattern_chars: text.chars().collect(),
             anchored,
         });
     }
@@ -77,7 +81,7 @@ impl PatternSet {
         let candidates = ancestors_of(path, directory);
         let mut result = 0;
         for rule in &self.rules {
-            for (candidate, is_directory) in &candidates {
+            for &(candidate, is_directory) in &candidates {
                 let matched = if let Some(shebang) = &rule.shebang {
                     first_line
                         .map(|line| line.starts_with("#!") && line.contains(shebang.as_str()))
@@ -85,10 +89,10 @@ impl PatternSet {
                 } else if rule.directory_only && !is_directory {
                     false
                 } else if rule.anchored || rule.pattern.contains('/') {
-                    glob_match(&rule.pattern, candidate)
+                    glob_match_chars(&rule.pattern_chars, candidate)
                 } else {
                     let base = candidate.rsplit('/').next().unwrap_or(candidate);
-                    glob_match(&rule.pattern, base)
+                    glob_match_chars(&rule.pattern_chars, base)
                 };
                 if matched {
                     result = if rule.positive { 1 } else { -1 };
@@ -107,21 +111,25 @@ impl PatternSet {
     }
 }
 
-fn ancestors_of(path: &str, directory: bool) -> Vec<(String, bool)> {
+fn ancestors_of(path: &str, directory: bool) -> Vec<(&str, bool)> {
     let mut found = Vec::new();
     for (index, byte) in path.bytes().enumerate() {
         if byte == b'/' {
-            found.push((path[..index].to_string(), true));
+            found.push((&path[..index], true));
         }
     }
-    found.push((path.to_string(), directory));
+    found.push((path, directory));
     found
 }
 
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
+    glob_match_chars(&pattern, text)
+}
+
+fn glob_match_chars(pattern: &[char], text: &str) -> bool {
     let text: Vec<char> = text.chars().collect();
-    glob(&pattern, &text)
+    glob(pattern, &text)
 }
 
 fn glob(pattern: &[char], text: &[char]) -> bool {
