@@ -19,18 +19,25 @@ pub struct Language {
     wordlists: Vec<Arc<Wordlist>>,
 }
 
+struct LanguageSpec {
+    name: String,
+    key: String,
+    includes: Vec<String>,
+    hashbangs: Vec<String>,
+    locales: Vec<String>,
+    addable: bool,
+}
+
 impl Language {
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        name: String,
-        key: String,
-        includes: Vec<String>,
-        hashbangs: Vec<String>,
-        locales: Vec<String>,
-        addable: bool,
-        pwd: &Path,
-        library: &Library,
-    ) -> Language {
+    fn new(spec: LanguageSpec, pwd: &Path, library: &Library) -> Language {
+        let LanguageSpec {
+            name,
+            key,
+            includes,
+            hashbangs,
+            locales,
+            addable,
+        } = spec;
         let name_matcher = PatternSet::new(&includes);
         let shebang_patterns: Vec<String> = hashbangs
             .iter()
@@ -169,12 +176,14 @@ impl Config {
                     }
                 }
                 languages.push(Language::new(
-                    name.clone(),
-                    key,
-                    language_includes,
-                    hashbangs,
-                    locales,
-                    addable,
+                    LanguageSpec {
+                        name: name.clone(),
+                        key,
+                        includes: language_includes,
+                        hashbangs,
+                        locales,
+                        addable,
+                    },
                     &pwd,
                     &library,
                 ));
