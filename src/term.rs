@@ -221,3 +221,57 @@ fn apostrophe_groups_bytes(text: &[u8], from: usize, lower_case: bool) -> usize 
     }
     index
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ASCII_CASES: [&str; 19] = [
+        "",
+        "x",
+        "hello",
+        "Hello",
+        "HTTParty",
+        "DVD",
+        "DVD's",
+        "don't",
+        "DON'T",
+        "abc123",
+        "a1b2c3",
+        "'",
+        "a'b",
+        "A'B",
+        "AbcDef",
+        "HTTPServer",
+        "ABCs",
+        "abcS",
+        "x'y'z",
+    ];
+
+    #[test]
+    fn byte_and_char_scanners_agree_on_ascii() {
+        for case in ASCII_CASES {
+            let bytes = case.as_bytes();
+            let chars: Vec<char> = case.chars().collect();
+            for start in 0..=chars.len() {
+                assert_eq!(
+                    scan_bytes(bytes, start),
+                    scan_chars(&chars, start),
+                    "case {case:?} at offset {start}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn char_scanner_handles_typographic_apostrophes() {
+        let chars: Vec<char> = "don\u{2019}t".chars().collect();
+        assert_eq!(scan_chars(&chars, 0), 5);
+    }
+
+    #[test]
+    fn char_scanner_handles_non_ascii_words() {
+        let chars: Vec<char> = "caf\u{e9}".chars().collect();
+        assert_eq!(scan_chars(&chars, 0), 4);
+    }
+}

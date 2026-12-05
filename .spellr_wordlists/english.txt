@@ -1,3 +1,4 @@
+a'b
 aarch
 aeio
 aeiou
@@ -111,6 +112,7 @@ usr
 utf
 vec
 wordlist
+x'y'z
 yaml
 yml
 zst
