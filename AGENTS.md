@@ -1,0 +1,122 @@
+# AGENTS.md
+
+Working notes for agents changing this repository. User-facing docs are in
+`README.md`.
+
+## What this is
+
+A zero-dependency Rust port of `spellr-iyi` 0.12.1 (itself
+[robotdana/spellr](https://github.com/robotdana/spellr) 0.12.0): a
+source-code spell checker. `src/main.rs` is the executable and the modules
+live under `src/`. `Cargo.toml` has an empty `[dependencies]` section and
+must keep it.
+
+## Build, test, check
+
+Run these from the repository root:
+
+```bash
+cargo build --release
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+./target/release/spellr --quiet   # the repository checks itself; must exit 0
+python3 bench/bench.py --corpus ruby=../spellr
+```
+
+Before finishing a change, run all of the above. `target/` is gitignored;
+do not commit binaries. Debug builds are not representative for timing.
+
+## No dependencies
+
+The port's premise is `std` only. YAML parsing, glob matching, threads,
+`include_bytes!` embedding, normalisation, suggestions and the key
+classifier are all in-crate. Adding a crate needs a strong reason and
+changes that premise; prefer extending the existing modules.
+
+## Data and embedding
+
+`data/` mirrors the embedded paths from `../spellr-iyi`:
+
+```
+data/wordlists/**/*.txt
+data/spellr/default_config.yml
+data/spellr/key_tuner/data.yml
+```
+
+`src/embedded.rs` embeds them with `include_bytes!`; unlike the iyi build
+there are no `.zst` blobs. Rules:
+
+- `../spellr-iyi` is the source of truth for the data. Copy changes from
+  there rather than editing `data/` by hand, and commit them together.
+- If an embedded file is added or removed, update the `match` in
+  `src/embedded.rs`.
+- `SPELLR_LIB=/path/to/tree` makes `src/paths.rs` read a disk tree
+  instead; without it the embedded copy is used.
+- Project wordlists (`.spellr_wordlists/`) and `.spellr.yml` are read from
+  the checked directory, not from the binary.
+
+## Behaviour contract
+
+Output and exit codes must match `spellr-iyi`. Build the iyi release in
+`../spellr-iyi` and diff stdout and stderr for:
+
+- `--quiet`, normal, `--wordlist`, `--autocorrect` (stdout and the edited
+  files), `--dry-run`, `--help`, `--version`, and parse errors;
+- `--parallel` against `--no-parallel`, and against iyi's output;
+- the Ruby repository (`../spellr`), this repository, and a fixture with
+  URLs, hex, keys, apostrophes, non-ASCII words and disable blocks.
+
+Useful quirks that are easy to break:
+
+- `min_alpha` in the key heuristic searches for a run of exactly
+  `word_minimum_length` characters; it does not require the whole candidate
+  to be that long. `e2mmap` and `bac1fed` must be skipped as keys.
+- `spellr:disable`/`spellr:enable` state spans lines within one file pass;
+  the tokenizer is reused per line with a shared disabled flag.
+- Wordlist membership is cached per normalised term; removing the cache
+  makes repeated text several times slower.
+- `--parallel` and `--no-parallel` must produce identical output.
+
+## Parallel model
+
+`--parallel` uses real threads only when there are at least 64 files, with
+at most 4 workers. Each worker takes file indexes from a shared atomic
+counter, builds its own reporter, and returns a `FileReport`; the main
+thread merges reports in index order. `Config` and `NaiveBayes` are shared
+through `Arc`, so their state must stay `Sync` (use the locks and
+`OnceLock`s already in `src/wordlist.rs` and `src/key_tuner.rs`).
+
+## Benchmarks
+
+Use release builds, a warm page cache, and the minimum and median of about
+11 runs. `bench/bench.py` measures Rust, `../spellr-iyi/spellr-bin` and
+`ruby ../spellr/exe/spellr` on the given directories. Current figures are
+in `README.md`; do not benchmark debug builds.
+
+## Repository map
+
+| Path | What it does |
+|---|---|
+| `src/main.rs` | entry point |
+| `src/cli.rs` | argument parsing, help, dispatch |
+| `src/config.rs`, `src/yaml.rs` | config merge, languages, wordlists |
+| `src/file_list.rs`, `src/pattern.rs`, `src/file.rs` | file selection and reads |
+| `src/check.rs` | serial and parallel checking |
+| `src/tokenizer.rs`, `src/term.rs` | word scanning |
+| `src/report.rs` | reporters and output |
+| `src/wordlist.rs`, `src/normalize.rs`, `src/suggest.rs` | membership and suggestions |
+| `src/key_tuner.rs` | naive-Bayes key heuristic |
+| `src/embedded.rs`, `src/paths.rs`, `data/` | bundled data |
+| `bench/bench.py` | differential benchmark harness |
+
+## Housekeeping
+
+- Keep `.spellr_wordlists/english.txt` sorted with `LC_ALL=C sort -u`.
+  The self-check flags every new identifier or prose word; add the word
+  rather than excluding files.
+- Keep `cli::VERSION`, `Cargo.toml` and the README version in step
+  (currently 0.12.1).
+- No temporary scripts, corpora or instrumentation in the tree; use
+  `/tmp` and clean up.
+- Do not commit or push unless asked.

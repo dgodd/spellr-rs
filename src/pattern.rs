@@ -242,7 +242,6 @@ mod tests {
     fn include_rules_allow_only_a_positive_match() {
         let allow = PatternSet::new(&["*.rb".to_string()]);
         assert!(allow.allows("a/x.rb", false, None));
-        assert!(!allow.allows("a/x.rb", false, None) == false);
         assert!(!allow.allows("a/x.txt", false, None));
         assert!(PatternSet::default().allows("anything", false, None));
     }
