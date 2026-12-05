@@ -43,6 +43,7 @@ cwd
 czf
 damerau
 dedup
+deque
 deref
 devnull
 diffing
@@ -57,6 +58,7 @@ editmsg
 elp
 enum
 env
+eof
 eplace
 esac
 fmt

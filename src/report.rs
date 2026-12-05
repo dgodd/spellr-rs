@@ -5,7 +5,7 @@ use crate::config::Config;
 use crate::suggest::suggestions;
 use crate::tokenizer::Token;
 use crate::wordlist::Wordlist;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -423,6 +423,7 @@ pub struct InteractiveReporter {
     data: ReportData,
     config: Arc<Config>,
     wordlists: Vec<Arc<Wordlist>>,
+    scripted_answers: Option<VecDeque<String>>,
     global_skips: HashSet<String>,
     global_replacements: std::collections::HashMap<String, String>,
     stopped: bool,
@@ -434,6 +435,20 @@ impl InteractiveReporter {
             data: ReportData::live(),
             config,
             wordlists: Vec::new(),
+            scripted_answers: None,
+            global_skips: HashSet::new(),
+            global_replacements: std::collections::HashMap::new(),
+            stopped: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn scripted(config: Arc<Config>, answers: Vec<String>) -> InteractiveReporter {
+        InteractiveReporter {
+            data: ReportData::new(),
+            config,
+            wordlists: Vec::new(),
+            scripted_answers: Some(answers.into_iter().collect()),
             global_skips: HashSet::new(),
             global_replacements: std::collections::HashMap::new(),
             stopped: false,
@@ -441,6 +456,9 @@ impl InteractiveReporter {
     }
 
     fn read_answer(&mut self) -> Option<String> {
+        if let Some(answers) = &mut self.scripted_answers {
+            return answers.pop_front();
+        }
         let mut line = String::new();
         match std::io::stdin().read_line(&mut line) {
             Ok(0) => None,
@@ -817,5 +835,118 @@ mod tests {
         let exported = export_data(&mut data);
         assert_eq!(exported.stdout, "hello\n");
         assert!(data.stdout.is_empty());
+    }
+
+    fn interactive_setup(name: &str, body: &str) -> (std::path::PathBuf, Arc<crate::file::File>) {
+        let dir = crate::test_support::temp_dir(name);
+        let path = dir.join("typo.txt");
+        std::fs::write(&path, body).expect("write the fixture");
+        (dir.clone(), Arc::new(crate::file::File::new(path, dir)))
+    }
+
+    fn interactive_token(file: &Arc<crate::file::File>, text: &str) -> Token {
+        Token {
+            text: text.to_string(),
+            line_text: format!("{text}\n"),
+            line_number: 1,
+            char_offset: 0,
+            byte_offset: 0,
+            absolute_byte_offset: 0,
+            file: file.clone(),
+        }
+    }
+
+    fn interactive_reporter(
+        dir: &std::path::Path,
+        file: &Arc<crate::file::File>,
+        answers: &[&str],
+    ) -> InteractiveReporter {
+        let config = Arc::new(Config::new(dir.to_path_buf(), None));
+        let mut reporter = InteractiveReporter::scripted(
+            config.clone(),
+            answers.iter().map(|answer| answer.to_string()).collect(),
+        );
+        reporter.begin_file(&config.wordlists_for(file));
+        reporter
+    }
+
+    #[test]
+    fn interactive_skip_leaves_the_file_alone() {
+        let (dir, file) = interactive_setup("interactive-skip", "wrod\n");
+        let mut reporter = interactive_reporter(&dir, &file, &["s"]);
+        assert!(reporter.call(&interactive_token(&file, "wrod")).is_none());
+        assert_eq!(reporter.data.counts.total_skipped, 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("typo.txt")).unwrap(),
+            "wrod\n"
+        );
+        assert!(String::from_utf8_lossy(&reporter.data.stdout).contains("Skipped"));
+    }
+
+    #[test]
+    fn interactive_add_writes_the_project_wordlist() {
+        let (dir, file) = interactive_setup("interactive-add", "wrod\n");
+        let mut reporter = interactive_reporter(&dir, &file, &["a"]);
+        assert!(reporter.call(&interactive_token(&file, "wrod")).is_some());
+        assert_eq!(reporter.data.counts.total_added, 1);
+        let wordlist = std::fs::read_to_string(dir.join(".spellr_wordlists/english.txt")).unwrap();
+        assert!(wordlist.contains("wrod"));
+    }
+
+    #[test]
+    fn interactive_replaces_with_a_suggestion() {
+        let (dir, file) = interactive_setup("interactive-suggestion", "wrod\n");
+        let mut reporter = interactive_reporter(&dir, &file, &["1"]);
+        assert!(reporter.call(&interactive_token(&file, "wrod")).is_some());
+        assert_eq!(reporter.data.counts.total_fixed, 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("typo.txt")).unwrap(),
+            "word\n"
+        );
+    }
+
+    #[test]
+    fn interactive_replaces_with_a_typed_word() {
+        let (dir, file) = interactive_setup("interactive-replace", "wrod\n");
+        let mut reporter = interactive_reporter(&dir, &file, &["r", "words"]);
+        assert!(reporter.call(&interactive_token(&file, "wrod")).is_some());
+        assert_eq!(reporter.data.counts.total_fixed, 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("typo.txt")).unwrap(),
+            "words\n"
+        );
+    }
+
+    #[test]
+    fn interactive_help_then_skip() {
+        let (dir, file) = interactive_setup("interactive-help", "wrod\n");
+        let mut reporter = interactive_reporter(&dir, &file, &["h", "s"]);
+        assert!(reporter.call(&interactive_token(&file, "wrod")).is_none());
+        assert_eq!(reporter.data.counts.total_skipped, 1);
+        assert!(
+            String::from_utf8_lossy(&reporter.data.stdout).contains("Add the word to a word list")
+        );
+    }
+
+    #[test]
+    fn interactive_global_skip_is_remembered() {
+        let (dir, file) = interactive_setup("interactive-global-skip", "wrod\n");
+        let mut reporter = interactive_reporter(&dir, &file, &["S"]);
+        let token = interactive_token(&file, "wrod");
+        assert!(reporter.call(&token).is_none());
+        assert_eq!(reporter.data.counts.total_skipped, 1);
+        assert!(reporter.call(&token).is_none());
+        assert_eq!(reporter.data.counts.total_skipped, 2);
+        assert!(String::from_utf8_lossy(&reporter.data.stdout).contains("Automatically skipped"));
+    }
+
+    #[test]
+    fn interactive_eof_stops() {
+        let (dir, file) = interactive_setup("interactive-eof", "wrod\n");
+        let mut reporter = interactive_reporter(&dir, &file, &[]);
+        let token = interactive_token(&file, "wrod");
+        assert!(reporter.call(&token).is_none());
+        assert!(reporter.stopped);
+        assert!(reporter.call(&token).is_none());
     }
 }
