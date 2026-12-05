@@ -137,8 +137,10 @@ in `README.md`; do not benchmark debug builds.
   The self-check flags every new identifier or prose word; add the word
   rather than excluding files.
 - Keep `cli::VERSION`, `Cargo.toml` and the README version in step
-  (currently 0.20.2).
-- Keep `CHANGELOG.md` current; its version headers follow the git tags.
+  (currently 0.20.3).
+- After every change, update `CHANGELOG.md`, `README.md` and this file where
+  the change affects them; do not leave the docs until release time.
+- `CHANGELOG.md` version headers follow the git tags.
 - No temporary scripts, corpora or instrumentation in the tree; use
   `/tmp` and clean up.
 - Do not commit or push unless asked.

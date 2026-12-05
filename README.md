@@ -1,6 +1,6 @@
 # spellr (Rust)
 
-A source-code spell checker, version 0.20.2, ported from
+A source-code spell checker, version 0.20.3, ported from
 [spellr-iyi](../spellr-iyi) (itself a port of
 [robotdana/spellr](https://github.com/robotdana/spellr) 0.12.0). It has
 **no crate dependencies**; everything is `std`.
@@ -26,7 +26,9 @@ instead, as the iyi build does. Project `.spellr.yml` and
 
 The CLI, config merging, file selection, tokenizer, reporters, suggestion
 engine and key classifier follow `spellr-iyi` line for line. Verified with
-`cargo test` (unit and end-to-end CLI tests) and by diffing stdout and stderr
+`cargo test` — unit and end-to-end CLI tests covering token shapes and
+locations, config validation, file selection, suggestions, report merging,
+Unicode and the interactive commands — and by diffing stdout and stderr
 against the iyi binary on:
 
 * a fixture full of URLs, hex, keys, apostrophes, non-ASCII words and

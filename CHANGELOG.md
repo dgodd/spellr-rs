@@ -1,3 +1,12 @@
+# v0.20.3
+
+- Port the reference tokenizer, token-location, config, wordlist, file-list
+  and suggestion cases into unit and end-to-end tests
+- Cover error paths (invalid UTF-8, symlinks, unfixable autocorrect), CLI
+  option forms, report merging, relative paths, Unicode scanning and the
+  interactive commands
+- Let the interactive reporter run from scripted answers in tests
+
 # v0.20.2
 
 - Speed up checking by borrowing the embedded wordlists instead of copying
