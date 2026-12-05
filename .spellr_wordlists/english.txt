@@ -7,6 +7,7 @@ alnum
 argparse
 args
 argv
+attr
 autocorrect
 autocorrector
 b'a
@@ -22,6 +23,7 @@ bool
 buf
 caf
 cfg
+changelog
 cli
 clippy
 cmp
@@ -36,6 +38,7 @@ damerau
 deref
 devnull
 diffing
+dirs
 dockerfile
 downcase
 dyn
@@ -79,6 +82,7 @@ pathlib
 perf
 png
 powi
+precompile
 prg
 pwd
 readme
@@ -96,9 +100,11 @@ struct
 symlink
 tarball
 teh
+tempfile
 tmp
 tokenize
 tokenizer
+tokenizing
 toml
 tty
 txt

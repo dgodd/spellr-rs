@@ -21,10 +21,12 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ./target/release/spellr --quiet   # the repository checks itself; must exit 0
-python3 bench/bench.py --corpus ruby=../spellr
+python3 bench/bench.py --synth
 ```
 
-Before finishing a change, run all of the above. `target/` is gitignored;
+`cargo test` runs the unit tests plus the end-to-end `tests/cli.rs`; the
+benchmark harness generates its synthetic corpora. Before finishing a change,
+run all of the above. `target/` is gitignored;
 do not commit binaries. Debug builds are not representative for timing.
 
 ## No dependencies
@@ -85,7 +87,24 @@ at most 4 workers. Each worker takes file indexes from a shared atomic
 counter, builds its own reporter, and returns a `FileReport`; the main
 thread merges reports in index order. `Config` and `NaiveBayes` are shared
 through `Arc`, so their state must stay `Sync` (use the locks and
-`OnceLock`s already in `src/wordlist.rs` and `src/key_tuner.rs`).
+`OnceLock`s already in `src/wordlist.rs` and `src/key_tuner.rs`). Files are
+`Arc<File>` and cache their relative path, so a token clones the `Arc`
+rather than rebuilding paths. `check` calls `Reporter::begin_file` once per
+file; reporters that need the file's wordlists keep them there instead of
+recomputing per token.
+
+## Hot paths
+
+The checker is dominated by the tokenizer and the wordlist lookups. Keep
+these properties when changing them:
+
+- `LineTokenizer::next_term_range` returns a byte range; do not go back to
+  allocating a `String` per candidate word.
+- `paths::Library::read` returns a `Cow`, so embedded data is borrowed, not
+  copied. The large english wordlist is loaded on every run.
+- `check` borrows each file's contents and only re-reads on a restart.
+- Wordlists are `Arc<Wordlist>` and cache membership per normalised term;
+  removing the cache makes repeated text several times slower.
 
 ## Benchmarks
 
@@ -108,7 +127,9 @@ in `README.md`; do not benchmark debug builds.
 | `src/wordlist.rs`, `src/normalize.rs`, `src/suggest.rs` | membership and suggestions |
 | `src/key_tuner.rs` | naive-Bayes key heuristic |
 | `src/embedded.rs`, `src/paths.rs`, `data/` | bundled data |
+| `tests/cli.rs` | end-to-end CLI tests (std only) |
 | `bench/bench.py` | differential benchmark harness |
+| `CHANGELOG.md` | release history from the 0.20.0 port |
 
 ## Housekeeping
 
@@ -117,6 +138,7 @@ in `README.md`; do not benchmark debug builds.
   rather than excluding files.
 - Keep `cli::VERSION`, `Cargo.toml` and the README version in step
   (currently 0.20.1).
+- Keep `CHANGELOG.md` current; its version headers follow the git tags.
 - No temporary scripts, corpora or instrumentation in the tree; use
   `/tmp` and clean up.
 - Do not commit or push unless asked.

@@ -1,0 +1,35 @@
+# Unreleased
+
+- Speed up checking by borrowing the embedded wordlists instead of copying
+  them twice, returning byte ranges from the tokenizer instead of allocating a
+  `String` per word, borrowing file contents while tokenizing, and sharing one
+  `Arc<File>` per path with a cached relative path
+- Hand each file's wordlists to reporters once via `Reporter::begin_file`
+  instead of recomputing them for every finding
+- Precompile glob patterns and borrow ancestor paths during file selection
+- Make project wordlist loading single-flight across the parallel workers
+- Add end-to-end CLI tests in `tests/cli.rs` and byte/char scanner
+  equivalence tests; generate the synthetic benchmark corpora with
+  `bench/bench.py --synth`
+- Tidy the option parser, language construction, report buffers, named
+  constants and the shared relative-path helper
+
+# v0.20.1
+
+- Match the crate version in `Cargo.toml`, `cli::VERSION` and the README
+- Publish release binaries for linux-amd64 and macos-arm64 on `v*` tags,
+  with SHA256 checksums
+- Bump `actions/checkout` to v7 for Node.js 24
+
+# v0.20.0
+
+- Port robotdana/spellr 0.12.0, via spellr-iyi 0.12.1, to dependency-free Rust
+- Embed the wordlists, the default config and the key classifier with
+  `include_bytes!`
+- Check files serially or across up to four workers, with identical output
+- Implement the normal, wordlist, quiet, autocorrect and interactive reporters
+- Port the naive-Bayes key heuristic and the suggestion engine
+
+This changelog starts with the Rust port at v0.20.0. The iyi implementation's
+history is in `../spellr-iyi/CHANGELOG.md`; the Ruby gem's history is at
+<https://github.com/robotdana/spellr/blob/main/CHANGELOG.md>.

@@ -25,8 +25,9 @@ instead, as the iyi build does. Project `.spellr.yml` and
 ## Behaviour
 
 The CLI, config merging, file selection, tokenizer, reporters, suggestion
-engine and key classifier follow `spellr-iyi` line for line. Verified by
-diffing stdout and stderr against the iyi binary on:
+engine and key classifier follow `spellr-iyi` line for line. Verified with
+`cargo test` (unit and end-to-end CLI tests) and by diffing stdout and stderr
+against the iyi binary on:
 
 * a fixture full of URLs, hex, keys, apostrophes, non-ASCII words and
   `spellr:disable`/`spellr:enable` blocks;
@@ -67,24 +68,23 @@ minimum of 11 runs, in milliseconds (lower is better). `rust` is
 
 | Corpus | Mode | Rust | iyi | Ruby |
 |---|---|---:|---:|---:|
-| Ruby repo, 94 files | serial | **21.1** | 42.8 | 200.0 |
-| Ruby repo, 94 files | parallel | **15.0** | 39.3 | 223.4 |
-| 300 synthetic files | serial | **53.0** | 78.7 | 579.9 |
-| 300 synthetic files | parallel | **26.8** | 48.3 | 318.7 |
-| 1,200 synthetic files | serial | **183.4** | 235.8 | 1,983.1 |
-| 1,200 synthetic files | parallel | **77.3** | 97.1 | 628.5 |
+| Ruby repo, 94 files | serial | **17.4** | 42.8 | 197.4 |
+| Ruby repo, 94 files | parallel | **12.1** | 39.5 | 224.2 |
+| 300 synthetic files | serial | **23.8** | 50.0 | 169.1 |
+| 300 synthetic files | parallel | **14.2** | 41.1 | 221.3 |
+| 1,200 synthetic files | serial | **74.2** | 122.1 | 357.0 |
+| 1,200 synthetic files | parallel | **35.0** | 71.6 | 290.5 |
 
-The Rust build is about 2x faster than the iyi build and 6-11x faster than
-the Ruby original on these corpora; the shared wordlist cache and the
-allocation-free hot normalisation path account for most of the iyi gap.
+The Rust build is roughly 1.6-3x faster than the iyi build and 5-18x faster
+than the Ruby original on these corpora. Borrowing the embedded wordlists,
+returning byte ranges from the tokenizer and borrowing file contents account
+for most of the iyi gap.
 
-Reproduce with the included harness (release builds required):
+Reproduce with the included harness (release builds required). `--synth`
+generates the 300- and 1,200-file trees in a temporary directory:
 
 ```bash
-python3 bench/bench.py \
-  --corpus ruby=../spellr \
-  --corpus synth300=/tmp/spellr-bench/synth300 \
-  --corpus synth1200=/tmp/spellr-bench/synth1200
+python3 bench/bench.py --synth
 ```
 
 ## Layout
@@ -101,3 +101,5 @@ python3 bench/bench.py \
 | `src/wordlist.rs`, `src/normalize.rs`, `src/suggest.rs` | membership and suggestions |
 | `src/key_tuner.rs` | naive-Bayes key heuristic |
 | `src/embedded.rs`, `src/paths.rs`, `data/` | bundled data |
+| `tests/cli.rs` | end-to-end CLI tests |
+| `bench/bench.py` | differential benchmark harness |
