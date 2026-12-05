@@ -65,6 +65,18 @@ mod tests {
     }
 
     #[test]
+    fn folds_non_ascii_case() {
+        assert_eq!(spellr_normalize("\u{c9}COLE"), "\u{e9}cole");
+        assert_eq!(spellr_normalize("Caf\u{e9}"), "caf\u{e9}");
+    }
+
+    #[test]
+    fn trims_and_folds_edges() {
+        assert_eq!(spellr_normalize("   \t"), "");
+        assert_eq!(spellr_normalize("\u{2019}word\u{2019}"), "'word'");
+    }
+
+    #[test]
     fn already_normal_terms_are_borrowed() {
         let term = "already";
         assert!(matches!(

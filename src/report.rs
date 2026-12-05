@@ -755,3 +755,67 @@ pub fn write_stderr(bytes: &[u8]) {
     let _ = handle.write_all(bytes);
     let _ = handle.flush();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(exit_code: i32, counts: Counts) -> FileReport {
+        FileReport {
+            stdout: String::new(),
+            stderr: String::new(),
+            counts,
+            exit_code,
+            filenames: String::new(),
+            words: String::new(),
+        }
+    }
+
+    #[test]
+    fn exit_code_only_worsens() {
+        let mut data = ReportData::new();
+        merge_common(&mut data, &report(1, Counts::default()));
+        assert_eq!(data.exit_code, 1);
+        merge_common(&mut data, &report(0, Counts::default()));
+        assert_eq!(data.exit_code, 1);
+    }
+
+    #[test]
+    fn merging_adds_counts_and_output() {
+        let mut data = ReportData::new();
+        let first = FileReport {
+            stdout: "one\n".to_string(),
+            stderr: "err\n".to_string(),
+            counts: Counts {
+                checked: 2,
+                total: 3,
+                total_fixed: 1,
+                total_unfixed: 2,
+                total_skipped: 4,
+                total_added: 5,
+            },
+            exit_code: 0,
+            filenames: String::new(),
+            words: String::new(),
+        };
+        merge_common(&mut data, &first);
+        merge_common(&mut data, &first);
+        assert_eq!(std::str::from_utf8(&data.stdout).unwrap(), "one\none\n");
+        assert_eq!(std::str::from_utf8(&data.stderr).unwrap(), "err\nerr\n");
+        assert_eq!(data.counts.checked, 4);
+        assert_eq!(data.counts.total, 6);
+        assert_eq!(data.counts.total_fixed, 2);
+        assert_eq!(data.counts.total_unfixed, 4);
+        assert_eq!(data.counts.total_skipped, 8);
+        assert_eq!(data.counts.total_added, 10);
+    }
+
+    #[test]
+    fn export_moves_the_output_buffers() {
+        let mut data = ReportData::new();
+        data.puts("hello");
+        let exported = export_data(&mut data);
+        assert_eq!(exported.stdout, "hello\n");
+        assert!(data.stdout.is_empty());
+    }
+}

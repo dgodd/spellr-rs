@@ -84,3 +84,50 @@ pub fn relative_path(path: &Path, root: &Path) -> String {
         full.into_owned()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::temp_dir;
+
+    #[test]
+    fn first_line_is_memoized() {
+        let dir = temp_dir("file-first-line");
+        let path = dir.join("script.rb");
+        std::fs::write(&path, "#!/usr/bin/env ruby\nbody\n").expect("write the fixture");
+        let file = File::new(path.clone(), dir);
+        assert_eq!(file.first_line().as_deref(), Some("#!/usr/bin/env ruby"));
+        std::fs::write(&path, "changed\n").expect("rewrite the fixture");
+        assert_eq!(file.first_line().as_deref(), Some("#!/usr/bin/env ruby"));
+    }
+
+    #[test]
+    fn first_line_handles_crlf_and_a_missing_newline() {
+        let dir = temp_dir("file-first-line-crlf");
+        let crlf = dir.join("crlf");
+        std::fs::write(&crlf, "#!ruby\r\nbody\n").expect("write the fixture");
+        let line = File::new(crlf, dir.clone()).first_line().unwrap();
+        assert!(line.starts_with("#!ruby"), "first line: {line:?}");
+
+        let plain = dir.join("plain");
+        std::fs::write(&plain, "#!ruby").expect("write the fixture");
+        assert_eq!(
+            File::new(plain, dir).first_line().as_deref(),
+            Some("#!ruby")
+        );
+    }
+
+    #[test]
+    fn relative_path_of_the_root_is_dot() {
+        let dir = temp_dir("file-relative-root");
+        assert_eq!(File::new(dir.clone(), dir).relative_path(), ".");
+    }
+
+    #[test]
+    fn relative_path_ignores_a_trailing_slash_on_the_root() {
+        let dir = temp_dir("file-relative-slash");
+        let root = PathBuf::from(format!("{}/", dir.display()));
+        let file = File::new(dir.join("foo"), root);
+        assert_eq!(file.relative_path(), "foo");
+    }
+}

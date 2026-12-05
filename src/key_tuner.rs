@@ -461,4 +461,33 @@ mod tests {
         assert!(bayes.key("bac1fed"));
         assert!(bayes.key("abc123def456"));
     }
+
+    #[test]
+    fn possible_key_without_a_character_set() {
+        let possible = PossibleKey::new("caf\u{e9}");
+        assert!(possible.character_set().is_none());
+        assert_eq!(possible.character_set_total(), 0);
+    }
+
+    #[test]
+    fn classifies_character_sets() {
+        let library = crate::paths::Library::from_env();
+        let bayes = NaiveBayes::load(&library, 5);
+        assert!(!bayes.key("caf\u{e9}"));
+        assert!(!bayes.key("a7c\u{e9}2xX"));
+        assert!(bayes.key("XXXX1345ZZZZ1"));
+        assert!(bayes.key("xxxx1345zzzz"));
+    }
+
+    #[test]
+    fn gaussian_probability_edges() {
+        assert_eq!(gaussian_probability(1.0, 0.0, 1.0, 0.0), 1.0);
+        assert_eq!(gaussian_probability(0.0, 0.0, 1.0, 0.0), 0.0);
+        let deviation = 0.1f64.sqrt();
+        assert!((gaussian_probability(0.9, deviation, 1.0, 0.1) - 1.2000389484301361).abs() < 1e-6);
+        assert!(
+            (gaussian_probability(0.0, deviation, 1.0, 0.1) - 0.008500366602520345).abs() < 1e-6
+        );
+        assert!(gaussian_probability(1000.0, deviation, 1.0, 0.1).abs() < 1e-6);
+    }
 }

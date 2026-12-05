@@ -267,4 +267,28 @@ mod tests {
         );
         assert!(wordlist.includes_normalized("mmm"));
     }
+
+    #[test]
+    fn flat_membership_handles_crlf_and_missing_trailing_newline() {
+        let crlf = Flat::from_bytes(Cow::Owned(b"bar\r\nfoo\r\n".to_vec()));
+        assert!(crlf.includes("bar"));
+        assert!(crlf.includes("foo"));
+        assert!(!crlf.includes("baz"));
+        assert_eq!(crlf.size(), 2);
+
+        let no_newline = Flat::from_bytes(Cow::Owned(b"bar\nfoo".to_vec()));
+        assert!(no_newline.includes("bar"));
+        assert!(no_newline.includes("foo"));
+        assert_eq!(no_newline.size(), 2);
+    }
+
+    #[test]
+    fn flat_membership_assumes_sorted_input() {
+        // `includes` binary-searches the lines, so wordlists must be sorted.
+        let flat = Flat::from_bytes(Cow::Owned(b"bar\nfoo\nzoo\n".to_vec()));
+        assert!(flat.includes("bar"));
+        assert!(flat.includes("foo"));
+        assert!(flat.includes("zoo"));
+        assert!(!flat.includes("qux"));
+    }
 }

@@ -274,4 +274,25 @@ mod tests {
         let chars: Vec<char> = "caf\u{e9}".chars().collect();
         assert_eq!(scan_chars(&chars, 0), 4);
     }
+
+    #[test]
+    fn byte_scanner_stops_at_non_ascii_where_char_scanner_continues() {
+        let text = "caf\u{e9}";
+        let chars: Vec<char> = text.chars().collect();
+        assert_eq!(scan_bytes(text.as_bytes(), 0), 3);
+        assert_eq!(scan_chars(&chars, 0), 4);
+    }
+
+    #[test]
+    fn char_scanner_handles_non_ascii_uppercase_and_uncased_scripts() {
+        let title = "\u{c9}cole";
+        let title_chars: Vec<char> = title.chars().collect();
+        assert_eq!(scan_chars(&title_chars, 0), 5);
+        assert_eq!(scan_bytes(title.as_bytes(), 0), 0);
+
+        let arabic = "\u{645}\u{631}\u{62d}\u{628}\u{627}";
+        let arabic_chars: Vec<char> = arabic.chars().collect();
+        assert_eq!(scan_chars(&arabic_chars, 0), 5);
+        assert_eq!(scan_bytes(arabic.as_bytes(), 0), 0);
+    }
 }

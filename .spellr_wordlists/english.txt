@@ -1,9 +1,12 @@
 a'b
 aarch
+acn
 aeio
 aeiou
 allcaps
 alnum
+amet
+antoeuheapl
 argparse
 args
 argv
@@ -33,6 +36,8 @@ codegen
 config
 const
 consts
+constx
+crlf
 ctrl
 cwd
 czf
@@ -43,6 +48,9 @@ devnull
 diffing
 dirs
 dockerfile
+dolar
+dolares
+donoore
 downcase
 dyn
 editmsg
@@ -52,11 +60,13 @@ env
 eplace
 esac
 fmt
+foa
 github
 gitignore
 gitignored
 gtm
 hashbang
+hellooo
 hexdigit
 honouring
 honours
@@ -77,11 +87,13 @@ macos
 mailto
 marhta
 maths
+memoized
 metavar
 mispelled
 mpsc
 multibyte
 mutex
+newline
 noninfringement
 normalisation
 normalised
@@ -93,6 +105,7 @@ powi
 precompile
 prg
 pwd
+qux
 qwzxqwzx
 readme
 rsplit
@@ -111,6 +124,8 @@ symlinks
 tarball
 teh
 tempfile
+thisisanimpossibleword
+thiswordisoutsidethethreshould
 tmp
 tokenize
 tokenizer
@@ -123,6 +138,7 @@ ubcdfghjklmnpqrstvwxyz
 uname
 unescape
 unfixable
+unword
 upcase
 uploader
 urls

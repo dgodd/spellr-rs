@@ -285,6 +285,32 @@ fn rejects_unknown_options_and_a_missing_config_argument() {
 }
 
 #[test]
+fn wordlist_parallel_and_serial_agree() {
+    let directory = temp_dir("cli-wordlist-parallel");
+    for index in 0..70 {
+        fs::write(directory.join(format!("f{index}.txt")), "wrod\n").expect("write the fixture");
+    }
+    let parallel = spellr(&directory, &["--wordlist"]);
+    let serial = spellr(&directory, &["--wordlist", "--no-parallel"]);
+    assert_eq!(parallel.status.code(), serial.status.code());
+    assert_eq!(stdout(&parallel), stdout(&serial));
+}
+
+#[test]
+fn version_matches_the_changelog() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let changelog = fs::read_to_string(manifest.join("CHANGELOG.md")).expect("read the changelog");
+    let header = changelog
+        .lines()
+        .find(|line| line.starts_with("# v"))
+        .expect("a version header");
+    let expected = header.trim_start_matches("# v");
+    assert_eq!(expected, env!("CARGO_PKG_VERSION"));
+    let output = spellr(&temp_dir("cli-version-changelog"), &["--version"]);
+    assert_eq!(stdout(&output), format!("{expected}\n"));
+}
+
+#[test]
 fn languages_apply_by_extension_and_hashbang() {
     let directory = temp_dir("cli-languages");
     let body = "\"string\".casecmp \"STRING\"\n";

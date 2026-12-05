@@ -250,6 +250,47 @@ pub fn distance(first: &str, second: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+    use crate::file::File;
+    use crate::paths::Library;
+    use crate::test_support::temp_dir;
+    use crate::tokenizer::Token;
+    use std::path::PathBuf;
+    use std::sync::{Arc, OnceLock};
+
+    fn english() -> &'static [Arc<Wordlist>] {
+        static ENGLISH: OnceLock<Vec<Arc<Wordlist>>> = OnceLock::new();
+        ENGLISH.get_or_init(|| {
+            let library = Library::from_env();
+            vec![Arc::new(Wordlist::bundled(
+                &library,
+                library.wordlist("english"),
+            ))]
+        })
+    }
+
+    fn token_in(file: Arc<File>, text: &str) -> Token {
+        Token {
+            text: text.to_string(),
+            line_text: text.to_string(),
+            line_number: 1,
+            char_offset: 0,
+            byte_offset: 0,
+            absolute_byte_offset: 0,
+            file,
+        }
+    }
+
+    fn dummy_token(text: &str) -> Token {
+        token_in(
+            Arc::new(File::new(PathBuf::from("check.txt"), PathBuf::from("."))),
+            text,
+        )
+    }
+
+    fn suggested(text: &str) -> Vec<String> {
+        suggestions(&dummy_token(text), english(), 5)
+    }
 
     #[test]
     fn jaro_winkler_known_values() {
@@ -264,5 +305,61 @@ mod tests {
         assert_eq!(distance("ca", "ac"), 1);
         assert_eq!(distance("same", "same"), 0);
         assert_eq!(distance("", "abc"), 3);
+    }
+
+    #[test]
+    fn provides_suggestions() {
+        assert_eq!(
+            suggested("unword"),
+            vec!["unworded", "unworked", "unwormed", "unwork", "unworn"]
+        );
+    }
+
+    #[test]
+    fn follows_the_words_case() {
+        assert_eq!(
+            suggested("UNWORD"),
+            vec!["UNWORDED", "UNWORKED", "UNWORMED", "UNWORK", "UNWORN"]
+        );
+        assert_eq!(
+            suggested("Unword"),
+            vec!["Unworded", "Unworked", "Unwormed", "Unwork", "Unworn"]
+        );
+        assert_eq!(
+            suggested("UnWord"),
+            vec!["unworded", "unworked", "unwormed", "unwork", "unworn"]
+        );
+    }
+
+    #[test]
+    fn narrows_by_edit_distance() {
+        assert_eq!(suggested("dolar"), vec!["dollar", "dola"]);
+        assert_eq!(suggested("foa"), vec!["foal", "foam", "fola"]);
+        assert_eq!(suggested("acn"), vec!["acne"]);
+        assert_eq!(suggested("donoore"), vec!["donor"]);
+        assert_eq!(suggested("antoeuheapl"), vec!["antechapel"]);
+        assert_eq!(suggested("dolares"), vec!["doles", "dollars", "dolores"]);
+        assert_eq!(suggested("amet"), vec!["ament", "armet"]);
+        assert_eq!(suggested("hellooo"), vec!["hello"]);
+    }
+
+    #[test]
+    fn returns_nothing_when_nothing_is_close() {
+        assert!(suggested("thiswordisoutsidethethreshould").is_empty());
+        assert!(suggested("thisisanimpossibleword").is_empty());
+    }
+
+    #[test]
+    fn gives_suggestions_relevant_to_ruby() {
+        let dir = temp_dir("suggest-ruby");
+        let path = dir.join("foo.rb");
+        std::fs::write(&path, "constx").expect("write the fixture");
+        let file = Arc::new(File::new(path, dir.clone()));
+        let config = Config::new(dir, None);
+        let wordlists = config.wordlists_for(&file);
+        assert_eq!(
+            suggestions(&token_in(file, "constx"), &wordlists, 5),
+            vec!["const"]
+        );
     }
 }
