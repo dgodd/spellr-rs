@@ -8,6 +8,7 @@ use crate::normalize::{spellr_normalize, spellr_normalize_cow};
 use crate::term::{scan_bytes, scan_chars};
 use crate::wordlist::Wordlist;
 use std::cell::Cell;
+use std::ops::Range;
 use std::sync::Arc;
 
 pub fn line_disabled(line: &str) -> bool {
@@ -170,10 +171,6 @@ impl<'a> LineTokenizer<'a> {
         self.disabled.get()
     }
 
-    pub fn byte_pos(&self) -> usize {
-        self.byte_pos
-    }
-
     pub fn eos(&self) -> bool {
         self.byte_pos >= self.bytes.len()
     }
@@ -199,14 +196,12 @@ impl<'a> LineTokenizer<'a> {
         }
     }
 
-    pub fn next_term(&mut self) -> Option<String> {
+    /// The byte range of the next word, without allocating. The range is a
+    /// slice of the line the tokenizer was built from.
+    pub fn next_term_range(&mut self) -> Option<Range<usize>> {
         if self.skip_nonwords_and_flags() {
             return None;
         }
-        self.scan_term()
-    }
-
-    fn scan_term(&mut self) -> Option<String> {
         let char_start = self.char_index();
         let count = if self.ascii {
             scan_bytes(self.bytes, self.byte_pos)
@@ -219,19 +214,17 @@ impl<'a> LineTokenizer<'a> {
             }
             return None;
         }
-        let term = if count < self.config.word_minimum_length {
-            None
-        } else if self.ascii {
-            Some(self.line[self.byte_pos..self.byte_pos + count].to_string())
+        let byte_start = self.byte_pos;
+        let byte_end = if self.ascii {
+            byte_start + count
         } else {
-            Some(
-                self.chars[char_start..char_start + count]
-                    .iter()
-                    .collect::<String>(),
-            )
+            self.char_to_byte[char_start + count]
         };
         self.advance_chars(count);
-        term
+        if count < self.config.word_minimum_length {
+            return None;
+        }
+        Some(byte_start..byte_end)
     }
 
     pub fn known_in(&self, term: &str, wordlists: &[Arc<Wordlist>]) -> bool {
@@ -1267,9 +1260,9 @@ mod tests {
         let mut tokenizer = LineTokenizer::new(line, &config, &bayes, true, &disabled);
         let mut result = Vec::new();
         while !tokenizer.eos() {
-            if let Some(term) = tokenizer.next_term() {
+            if let Some(range) = tokenizer.next_term_range() {
                 if !tokenizer.disabled() {
-                    result.push(term);
+                    result.push(line[range].to_string());
                 }
             }
         }
@@ -1319,9 +1312,9 @@ mod tests {
         let mut tokenizer = LineTokenizer::new(line, config, bayes, true, disabled);
         let mut result = Vec::new();
         while !tokenizer.eos() {
-            if let Some(term) = tokenizer.next_term() {
+            if let Some(range) = tokenizer.next_term_range() {
                 if !tokenizer.disabled() {
-                    result.push(term);
+                    result.push(line[range].to_string());
                 }
             }
         }

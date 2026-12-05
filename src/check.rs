@@ -154,22 +154,23 @@ fn tokenize_with(
         if line_number >= start_line && !line_disabled(line_text) {
             let mut tokenizer = LineTokenizer::new(line_text, config, bayes, true, &disabled);
             while !tokenizer.eos() {
-                let Some(term) = tokenizer.next_term() else {
+                let Some(range) = tokenizer.next_term_range() else {
                     continue;
                 };
                 if tokenizer.disabled() {
                     continue;
                 }
-                if tokenizer.known_in(&term, &wordlists) {
+                let term = &line_text[range.start..range.end];
+                if tokenizer.known_in(term, &wordlists) {
                     continue;
                 }
-                let byte_start = tokenizer.byte_pos() - term.len();
+                let byte_start = range.start;
                 let char_start = line_text
                     .get(..byte_start)
                     .map(|prefix| prefix.chars().count())
                     .unwrap_or(0);
                 let token = Token {
-                    text: term,
+                    text: term.to_string(),
                     line_text: line_text.to_string(),
                     line_number,
                     char_offset: char_start,
