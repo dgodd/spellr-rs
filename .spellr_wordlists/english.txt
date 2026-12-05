@@ -1,3 +1,4 @@
+aarch
 aeio
 aeiou
 allcaps
@@ -29,6 +30,7 @@ const
 consts
 ctrl
 cwd
+czf
 damerau
 deref
 devnull
@@ -40,7 +42,9 @@ elp
 enum
 env
 eplace
+esac
 fmt
+github
 gitignore
 gitignored
 gtm
@@ -88,6 +92,7 @@ stdin
 stdout
 struct
 symlink
+tarball
 teh
 tmp
 tokenize
@@ -96,6 +101,7 @@ toml
 tty
 txt
 ubcdfghjklmnpqrstvwxyz
+uname
 unescape
 upcase
 urls

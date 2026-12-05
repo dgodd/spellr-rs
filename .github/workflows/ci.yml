@@ -1,6 +1,10 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
 
 permissions:
   contents: read
@@ -35,3 +39,76 @@ jobs:
       run: cargo build --release
     - name: Self-check
       run: ./target/release/spellr --quiet
+
+  build:
+    # Runs for v* tags only; normal pushes and PRs are covered by `test`.
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        # Each target is built on a native runner of that platform. The
+        # binary embeds all of its data, so a tarball of it is enough.
+        - os: ubuntu-latest
+          target: x86_64-unknown-linux-gnu
+          artifact: spellr-linux-amd64
+        - os: macos-15 # arm64; macos-15-intel would be x64
+          target: aarch64-apple-darwin
+          artifact: spellr-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+    - name: Check runner architecture
+      run: |
+        expected=x86_64
+        case "${{ matrix.target }}" in aarch64-*) expected=arm64 ;; esac
+        test "$(uname -m)" = "$expected"
+    - name: Build (release)
+      run: cargo build --release --target "${{ matrix.target }}"
+    - name: Smoke test
+      run: ./"target/${{ matrix.target }}/release/spellr" --version
+    - name: Package
+      run: |
+        tar -czf "${{ matrix.artifact }}.tar.gz" \
+          -C "target/${{ matrix.target }}/release" spellr
+    - uses: actions/upload-artifact@v7
+      with:
+        name: ${{ matrix.artifact }}
+        path: ${{ matrix.artifact }}.tar.gz
+        if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v8
+      with:
+        path: dist
+        merge-multiple: true
+    - name: Verify the tag matches the version
+      run: |
+        expected=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+        cli=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";$/\1/p' src/cli.rs)
+        actual=${GITHUB_REF_NAME#v}
+        if [ "$expected" != "$actual" ]; then
+          echo "tag $GITHUB_REF_NAME does not match version $expected in Cargo.toml" >&2
+          exit 1
+        fi
+        if [ "$cli" != "$actual" ]; then
+          echo "tag $GITHUB_REF_NAME does not match VERSION $cli in src/cli.rs" >&2
+          exit 1
+        fi
+    - name: Generate checksums
+      run: cd dist && sha256sum *.tar.gz > SHA256SUMS
+    - name: Create or update the release and attach assets
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "$GITHUB_REF_NAME" --generate-notes
+        gh release upload "$GITHUB_REF_NAME" dist/* --clobber
