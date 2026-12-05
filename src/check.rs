@@ -6,6 +6,7 @@ use crate::file::File;
 use crate::key_tuner::NaiveBayes;
 use crate::report::{aqua, build, FileReport, Reporter, ReporterKind};
 use crate::tokenizer::{line_disabled, LineTokenizer, Restart, Token};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
@@ -133,9 +134,9 @@ fn tokenize_with(
     reporter: &mut Box<dyn Reporter>,
 ) -> Option<Restart> {
     let wordlists = config.wordlists_for(file);
-    let text = match start_at {
-        None => content.to_string(),
-        Some(_) => file.read().unwrap_or_default(),
+    let text: Cow<'_, str> = match start_at {
+        None => Cow::Borrowed(content),
+        Some(_) => Cow::Owned(file.read().unwrap_or_default()),
     };
     let start_line = start_at.map(|start| start.line_number).unwrap_or(1);
     let disabled = Cell::new(false);
