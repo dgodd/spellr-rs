@@ -1,0 +1,17 @@
+[package]
+name = "spellr"
+version = "0.12.1"
+edition = "2021"
+description = "A source-code spell checker, ported from spellr-iyi"
+
+[[bin]]
+name = "spellr"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

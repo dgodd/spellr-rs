@@ -1,0 +1,83 @@
+// A file under the spell check: its path, and the reads and writes the
+// tokenizer and autocorrector need.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+#[derive(Debug)]
+pub struct File {
+    path: PathBuf,
+    pwd: PathBuf,
+    first_line: OnceLock<Option<String>>,
+}
+
+impl File {
+    pub fn new(path: PathBuf, pwd: PathBuf) -> File {
+        File {
+            path,
+            pwd,
+            first_line: OnceLock::new(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn pwd(&self) -> &Path {
+        &self.pwd
+    }
+
+    pub fn relative_path(&self) -> String {
+        let path = self.path.to_string_lossy();
+        let mut base = self.pwd.to_string_lossy().into_owned();
+        while base.len() > 1 && base.ends_with('/') {
+            base.pop();
+        }
+        let prefix = format!("{base}/");
+        if path.starts_with(&prefix) {
+            path[prefix.len()..].to_string()
+        } else if path == base {
+            ".".to_string()
+        } else {
+            path.into_owned()
+        }
+    }
+
+    pub fn read(&self) -> Option<String> {
+        std::fs::read(&self.path)
+            .ok()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub fn first_line(&self) -> Option<String> {
+        self.first_line
+            .get_or_init(|| {
+                if !self.path.exists() {
+                    return None;
+                }
+                let handle = std::fs::File::open(&self.path).ok()?;
+                let mut buffer = Vec::with_capacity(256);
+                let _ = handle.take(256).read_to_end(&mut buffer);
+                let at = buffer.iter().position(|byte| *byte == b'\n');
+                let line = match at {
+                    Some(index) => &buffer[..index],
+                    None => &buffer[..],
+                };
+                Some(String::from_utf8_lossy(line).into_owned())
+            })
+            .clone()
+    }
+
+    /// Replace `byte_len` bytes at `byte_start` with `replacement`.
+    pub fn insert(&self, replacement: &str, byte_start: usize, byte_len: usize) {
+        let Ok(mut body) = std::fs::read(&self.path) else {
+            return;
+        };
+        let stop = (byte_start + byte_len).min(body.len());
+        let start = byte_start.min(body.len());
+        body.splice(start..stop, replacement.bytes());
+        let _ = std::fs::write(&self.path, &body);
+    }
+}
