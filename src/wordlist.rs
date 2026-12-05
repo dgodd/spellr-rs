@@ -164,6 +164,10 @@ impl Wordlist {
                 }
                 let loaded = self.read().map(|bytes| Arc::new(Flat::from_bytes(bytes)));
                 if let Ok(mut write) = lock.write() {
+                    if let Some(flat) = write.as_ref() {
+                        // Another thread loaded it while this one read the file.
+                        return Some(flat.clone());
+                    }
                     *write = loaded.clone();
                 }
                 loaded
