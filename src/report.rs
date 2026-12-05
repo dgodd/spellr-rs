@@ -9,6 +9,13 @@ use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
 use std::sync::Arc;
 
+const RED: &str = "\x1b[1;31m";
+const GREEN: &str = "\x1b[1;32m";
+const AQUA: &str = "\x1b[36m";
+const BOLD: &str = "\x1b[1;39m";
+const LIGHT: &str = "\x1b[2;39m";
+const RESET: &str = "\x1b[0m";
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counts {
     pub checked: i32,
@@ -698,23 +705,23 @@ fn pluralize(word: &str, count: i32) -> String {
 }
 
 pub fn red(text: &str) -> String {
-    format!("\x1b[1;31m{text}\x1b[0m")
+    format!("{RED}{text}{RESET}")
 }
 
 pub fn green(text: &str) -> String {
-    format!("\x1b[1;32m{text}\x1b[0m")
+    format!("{GREEN}{text}{RESET}")
 }
 
 pub fn aqua(text: &str) -> String {
-    format!("\x1b[36m{text}\x1b[0m")
+    format!("{AQUA}{text}{RESET}")
 }
 
 pub fn bold(text: &str) -> String {
-    format!("\x1b[1;39m{text}\x1b[0m")
+    format!("{BOLD}{text}{RESET}")
 }
 
 pub fn lighten(text: &str) -> String {
-    format!("\x1b[2;39m{text}\x1b[0m")
+    format!("{LIGHT}{text}{RESET}")
 }
 
 pub fn key(label: &str) -> String {

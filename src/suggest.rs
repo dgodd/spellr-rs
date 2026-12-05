@@ -6,6 +6,9 @@ use crate::wordlist::Wordlist;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+const LONG_TERM_SIMILARITY: f64 = 0.834;
+const SHORT_TERM_SIMILARITY: f64 = 0.77;
+
 struct Suggestion {
     word: String,
     similarity: f64,
@@ -15,9 +18,9 @@ struct Suggestion {
 pub fn suggestions(token: &Token, wordlists: &[Arc<Wordlist>], limit: usize) -> Vec<String> {
     let term = token.normalized();
     let threshold = if term.chars().count() > 4 {
-        0.834
+        LONG_TERM_SIMILARITY
     } else {
-        0.77
+        SHORT_TERM_SIMILARITY
     };
 
     let mut candidates = Vec::new();

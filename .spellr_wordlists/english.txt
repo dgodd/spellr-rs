@@ -62,6 +62,7 @@ jaro
 javascript
 levenshtein
 localhost
+lookahead
 lto
 macos
 mailto

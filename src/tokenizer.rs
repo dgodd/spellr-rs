@@ -11,6 +11,11 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::sync::Arc;
 
+const URL_LOOKAHEAD: usize = 1024;
+const KEY_MAX_LENGTH: usize = 200;
+const HIGHLIGHT_RED: &str = "\x1b[1;31m";
+const RESET: &str = "\x1b[0m";
+
 pub fn line_disabled(line: &str) -> bool {
     line.contains("spellr:disable-line") || line.contains("spellr:disable:line")
 }
@@ -60,7 +65,7 @@ impl Token {
         let before = self.line_text.get(..start).unwrap_or("");
         let picked = self.line_text.get(start..end).unwrap_or(&self.text);
         let after = self.line_text.get(end..).unwrap_or("");
-        format!("{before}\x1b[1;31m{picked}\x1b[0m{after}")
+        format!("{before}{HIGHLIGHT_RED}{picked}{RESET}{after}")
     }
 
     pub fn restart(&self) -> Restart {
@@ -313,7 +318,7 @@ impl<'a> LineTokenizer<'a> {
         if offset >= self.bytes.len() {
             return false;
         }
-        let stop = (offset + 1024).min(self.bytes.len());
+        let stop = (offset + URL_LOOKAHEAD).min(self.bytes.len());
         let mut index = offset;
         let mut saw_slash = false;
         let mut saw_at = false;
@@ -857,7 +862,7 @@ impl<'a> LineTokenizer<'a> {
         if !three_chunk(self.bytes, offset, finish) || self.next_is_alnum(finish) {
             return false;
         }
-        if length > 200 {
+        if length > KEY_MAX_LENGTH {
             self.byte_pos = finish;
             return true;
         }
