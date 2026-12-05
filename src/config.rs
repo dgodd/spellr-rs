@@ -81,7 +81,7 @@ impl Language {
             return true;
         }
         let path = file.relative_path();
-        if !self.name_matcher.is_empty() && self.name_matcher.allows(&path, false, None) {
+        if !self.name_matcher.is_empty() && self.name_matcher.allows(path, false, None) {
             return true;
         }
         if self.shebang_matcher.is_empty() {
@@ -89,7 +89,7 @@ impl Language {
         }
         let first_line = file.first_line();
         self.shebang_matcher
-            .allows(&path, false, first_line.as_deref())
+            .allows(path, false, first_line.as_deref())
     }
 }
 

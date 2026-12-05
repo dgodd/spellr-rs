@@ -179,7 +179,9 @@ impl Reporter for NormalReporter {
         );
         self.data.puts(&line);
         self.data.counts.total += 1;
-        self.data.filenames.insert(token.file.relative_path());
+        self.data
+            .filenames
+            .insert(token.file.relative_path().to_string());
         None
     }
 

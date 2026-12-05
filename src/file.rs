@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 pub struct File {
     path: PathBuf,
     pwd: PathBuf,
+    cached_relative_path: OnceLock<String>,
     first_line: OnceLock<Option<String>>,
 }
 
@@ -17,6 +18,7 @@ impl File {
         File {
             path,
             pwd,
+            cached_relative_path: OnceLock::new(),
             first_line: OnceLock::new(),
         }
     }
@@ -25,24 +27,9 @@ impl File {
         &self.path
     }
 
-    pub fn pwd(&self) -> &Path {
-        &self.pwd
-    }
-
-    pub fn relative_path(&self) -> String {
-        let path = self.path.to_string_lossy();
-        let mut base = self.pwd.to_string_lossy().into_owned();
-        while base.len() > 1 && base.ends_with('/') {
-            base.pop();
-        }
-        let prefix = format!("{base}/");
-        if path.starts_with(&prefix) {
-            path[prefix.len()..].to_string()
-        } else if path == base {
-            ".".to_string()
-        } else {
-            path.into_owned()
-        }
+    pub fn relative_path(&self) -> &str {
+        self.cached_relative_path
+            .get_or_init(|| relative_path(&self.path, &self.pwd))
     }
 
     pub fn read(&self) -> Option<String> {
@@ -79,5 +66,21 @@ impl File {
         let start = byte_start.min(body.len());
         body.splice(start..stop, replacement.bytes());
         let _ = std::fs::write(&self.path, &body);
+    }
+}
+
+pub fn relative_path(path: &Path, root: &Path) -> String {
+    let full = path.to_string_lossy();
+    let mut base = root.to_string_lossy().into_owned();
+    while base.len() > 1 && base.ends_with('/') {
+        base.pop();
+    }
+    let prefix = format!("{base}/");
+    if full.starts_with(&prefix) {
+        full[prefix.len()..].to_string()
+    } else if full == base {
+        ".".to_string()
+    } else {
+        full.into_owned()
     }
 }

@@ -6,8 +6,9 @@ use crate::file::File;
 use crate::pattern::PatternSet;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-pub fn list(patterns: &[String], config: &Config) -> Vec<File> {
+pub fn list(patterns: &[String], config: &Config) -> Vec<Arc<File>> {
     let root = config.pwd.clone();
     let ignore = build_ignore_rules(config);
     let allow = if config.suppress_file_rules {
@@ -44,7 +45,7 @@ pub fn list(patterns: &[String], config: &Config) -> Vec<File> {
     chosen.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
     chosen
         .into_iter()
-        .map(|path| File::new(path, root.clone()))
+        .map(|path| Arc::new(File::new(path, root.clone())))
         .collect()
 }
 

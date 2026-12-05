@@ -16,7 +16,7 @@ const MAX_WORKERS: usize = 4;
 const MIN_PARALLEL_FILES: usize = 64;
 
 pub fn run(
-    files: &Arc<Vec<File>>,
+    files: &Arc<Vec<Arc<File>>>,
     config: &Arc<Config>,
     reporter: &mut Box<dyn Reporter>,
     kind: ReporterKind,
@@ -48,7 +48,7 @@ fn worker_count(files: usize) -> usize {
 }
 
 fn run_parallel(
-    files: &Arc<Vec<File>>,
+    files: &Arc<Vec<Arc<File>>>,
     config: &Arc<Config>,
     bayes: &Arc<NaiveBayes>,
     reporter: &mut Box<dyn Reporter>,
@@ -95,10 +95,15 @@ fn run_parallel(
     }
 }
 
-fn check_one(file: &File, config: &Config, bayes: &NaiveBayes, reporter: &mut Box<dyn Reporter>) {
+fn check_one(
+    file: &Arc<File>,
+    config: &Config,
+    bayes: &NaiveBayes,
+    reporter: &mut Box<dyn Reporter>,
+) {
     match file_content(file) {
         None => {
-            let message = format!("Skipped unreadable file: {}", aqua(&file.relative_path()));
+            let message = format!("Skipped unreadable file: {}", aqua(file.relative_path()));
             reporter.data_mut().warn(&message);
         }
         Some(content) => {
@@ -109,7 +114,7 @@ fn check_one(file: &File, config: &Config, bayes: &NaiveBayes, reporter: &mut Bo
 }
 
 fn check_file_with(
-    file: &File,
+    file: &Arc<File>,
     content: &str,
     config: &Config,
     bayes: &NaiveBayes,
@@ -126,7 +131,7 @@ fn check_file_with(
 }
 
 fn tokenize_with(
-    file: &File,
+    file: &Arc<File>,
     start_at: Option<Restart>,
     content: &str,
     config: &Config,
@@ -177,10 +182,7 @@ fn tokenize_with(
                     char_offset: char_start,
                     byte_offset: byte_start,
                     absolute_byte_offset: line_start + byte_start,
-                    file: Arc::new(File::new(
-                        file.path().to_path_buf(),
-                        file.pwd().to_path_buf(),
-                    )),
+                    file: file.clone(),
                 };
                 match reporter.call(&token) {
                     Some(restart_token) => return Some(restart_token.restart()),
