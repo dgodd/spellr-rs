@@ -4,6 +4,7 @@
 use crate::config::Config;
 use crate::suggest::suggestions;
 use crate::tokenizer::Token;
+use crate::wordlist::Wordlist;
 use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
 use std::sync::Arc;
@@ -116,6 +117,9 @@ pub fn export_data(data: &ReportData) -> FileReport {
 
 pub trait Reporter {
     fn call(&mut self, token: &Token) -> Option<Token>;
+    /// Called once per file before its tokens are checked, so reporters that
+    /// need the file's wordlists do not recompute them for every token.
+    fn begin_file(&mut self, _wordlists: &[Arc<Wordlist>]) {}
     fn finish(&mut self);
     fn merge(&mut self, report: FileReport);
     fn export(&mut self) -> FileReport;
@@ -151,7 +155,7 @@ pub fn build(kind: ReporterKind, config: Arc<Config>) -> Box<dyn Reporter> {
         ReporterKind::Normal => Box::new(NormalReporter::new()),
         ReporterKind::Wordlist => Box::new(WordlistReporter::new()),
         ReporterKind::Quiet => Box::new(QuietReporter::new()),
-        ReporterKind::Autocorrect => Box::new(AutocorrectReporter::new(config)),
+        ReporterKind::Autocorrect => Box::new(AutocorrectReporter::new()),
         ReporterKind::Interactive => Box::new(InteractiveReporter::new(config)),
     }
 }
@@ -330,14 +334,14 @@ impl Reporter for QuietReporter {
 
 pub struct AutocorrectReporter {
     data: ReportData,
-    config: Arc<Config>,
+    wordlists: Vec<Arc<Wordlist>>,
 }
 
 impl AutocorrectReporter {
-    pub fn new(config: Arc<Config>) -> AutocorrectReporter {
+    pub fn new() -> AutocorrectReporter {
         AutocorrectReporter {
             data: ReportData::new(),
-            config,
+            wordlists: Vec::new(),
         }
     }
 }
@@ -350,8 +354,7 @@ impl Reporter for AutocorrectReporter {
             token.highlight().trim()
         );
         self.data.puts(&line);
-        let wordlists = self.config.wordlists_for(&token.file);
-        let replacement = suggestions(token, &wordlists, 1).into_iter().next();
+        let replacement = suggestions(token, &self.wordlists, 1).into_iter().next();
         let Some(replacement) = replacement else {
             self.data.counts.total_unfixed += 1;
             return None;
@@ -361,6 +364,10 @@ impl Reporter for AutocorrectReporter {
         let line = format!("Replaced {} with {}", red(&token.text), green(&replacement));
         self.data.puts(&line);
         Some(token.clone())
+    }
+
+    fn begin_file(&mut self, wordlists: &[Arc<Wordlist>]) {
+        self.wordlists = wordlists.to_vec();
     }
 
     fn finish(&mut self) {
@@ -398,6 +405,7 @@ impl Reporter for AutocorrectReporter {
 pub struct InteractiveReporter {
     data: ReportData,
     config: Arc<Config>,
+    wordlists: Vec<Arc<Wordlist>>,
     global_skips: HashSet<String>,
     global_replacements: std::collections::HashMap<String, String>,
     stopped: bool,
@@ -408,6 +416,7 @@ impl InteractiveReporter {
         InteractiveReporter {
             data: ReportData::live(),
             config,
+            wordlists: Vec::new(),
             global_skips: HashSet::new(),
             global_replacements: std::collections::HashMap::new(),
             stopped: false,
@@ -616,8 +625,7 @@ impl Reporter for InteractiveReporter {
             token.highlight().trim()
         );
         self.data.puts(&line);
-        let wordlists = self.config.wordlists_for(&token.file);
-        let suggested = suggestions(token, &wordlists, 5);
+        let suggested = suggestions(token, &self.wordlists, 5);
         if !suggested.is_empty() {
             self.data.puts(&format!(
                 "Did you mean: {}",
@@ -625,6 +633,10 @@ impl Reporter for InteractiveReporter {
             ));
         }
         self.prompt(token, &suggested)
+    }
+
+    fn begin_file(&mut self, wordlists: &[Arc<Wordlist>]) {
+        self.wordlists = wordlists.to_vec();
     }
 
     fn finish(&mut self) {

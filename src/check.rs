@@ -139,6 +139,7 @@ fn tokenize_with(
     reporter: &mut Box<dyn Reporter>,
 ) -> Option<Restart> {
     let wordlists = config.wordlists_for(file);
+    reporter.begin_file(&wordlists);
     let text: Cow<'_, str> = match start_at {
         None => Cow::Borrowed(content),
         Some(_) => Cow::Owned(file.read().unwrap_or_default()),
