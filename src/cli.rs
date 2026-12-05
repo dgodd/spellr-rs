@@ -119,60 +119,54 @@ fn parse(argv: &[String], pwd: &Path) -> Options {
     while index < argv.len() {
         let argument = argv[index].as_str();
 
-        if argument == "--" {
-            index += 1;
-            while index < argv.len() {
-                options.files.push(argv[index].clone());
+        match argument {
+            "--" => {
                 index += 1;
+                while index < argv.len() {
+                    options.files.push(argv[index].clone());
+                    index += 1;
+                }
+                break;
             }
-            break;
-        } else if argument == "--wordlist" {
-            options.reporter_kind = ReporterKind::Wordlist;
-        } else if argument == "--quiet" {
-            options.reporter_kind = ReporterKind::Quiet;
-        } else if argument == "--interactive" {
-            options.reporter_kind = ReporterKind::Interactive;
-        } else if argument == "--autocorrect" {
-            options.reporter_kind = ReporterKind::Autocorrect;
-        } else if argument == "--parallel" {
-            options.parallel = true;
-        } else if argument == "--no-parallel" {
-            options.parallel = false;
-        } else if argument == "--dry-run" {
-            options.dry_run = true;
-        } else if argument == "--suppress-file-rules" {
-            options.suppress_file_rules = true;
-        } else if argument == "--version" {
-            options.action = Action::Version;
-            return options;
-        } else if argument == "--help" {
-            options.action = Action::Help;
-            return options;
-        } else if argument == "--config" {
-            options.pending_config = true;
-        } else if let Some(rest) = argument.strip_prefix("--config=") {
-            handle_config(&mut options, rest, pwd);
-            if options.action == Action::Error {
+            "--wordlist" => options.reporter_kind = ReporterKind::Wordlist,
+            "--quiet" => options.reporter_kind = ReporterKind::Quiet,
+            "--interactive" => options.reporter_kind = ReporterKind::Interactive,
+            "--autocorrect" => options.reporter_kind = ReporterKind::Autocorrect,
+            "--parallel" => options.parallel = true,
+            "--no-parallel" => options.parallel = false,
+            "--dry-run" => options.dry_run = true,
+            "--suppress-file-rules" => options.suppress_file_rules = true,
+            "--version" => {
+                options.action = Action::Version;
                 return options;
             }
-        } else if argument.starts_with("--") {
-            fail(&mut options, &format!("invalid option: {argument}"));
-            return options;
-        } else if argument == "-c" {
-            options.pending_config = true;
-        } else if let Some(rest) = argument.strip_prefix("-c") {
-            if !argument.starts_with("--") {
-                handle_config(&mut options, rest, pwd);
-                if options.action == Action::Error {
+            "--help" => {
+                options.action = Action::Help;
+                return options;
+            }
+            "--config" | "-c" => options.pending_config = true,
+            _ => {
+                if let Some(rest) = argument.strip_prefix("--config=") {
+                    handle_config(&mut options, rest, pwd);
+                    if options.action == Action::Error {
+                        return options;
+                    }
+                } else if let Some(rest) = argument.strip_prefix("-c") {
+                    handle_config(&mut options, rest, pwd);
+                    if options.action == Action::Error {
+                        return options;
+                    }
+                } else if argument.starts_with("--") {
+                    fail(&mut options, &format!("invalid option: {argument}"));
                     return options;
+                } else if argument.starts_with('-') && argument.len() > 1 {
+                    if !parse_short(&mut options, argument, pwd) {
+                        return options;
+                    }
+                } else {
+                    options.files.push(argument.to_string());
                 }
             }
-        } else if argument.starts_with('-') && argument.len() > 1 {
-            if !parse_short(&mut options, argument, pwd) {
-                return options;
-            }
-        } else {
-            options.files.push(argument.to_string());
         }
 
         if options.pending_config {
