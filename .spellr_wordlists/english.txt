@@ -112,6 +112,7 @@ usr
 utf
 vec
 wordlist
+wrod
 x'y'z
 yaml
 yml
