@@ -116,7 +116,7 @@ in `README.md`; do not benchmark debug builds.
   The self-check flags every new identifier or prose word; add the word
   rather than excluding files.
 - Keep `cli::VERSION`, `Cargo.toml` and the README version in step
-  (currently 0.12.1).
+  (currently 0.20.1).
 - No temporary scripts, corpora or instrumentation in the tree; use
   `/tmp` and clean up.
 - Do not commit or push unless asked.
