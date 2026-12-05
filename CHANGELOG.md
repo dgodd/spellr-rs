@@ -1,4 +1,4 @@
-# Unreleased
+# v0.20.2
 
 - Speed up checking by borrowing the embedded wordlists instead of copying
   them twice, returning byte ranges from the tokenizer instead of allocating a

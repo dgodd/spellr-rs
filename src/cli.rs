@@ -9,7 +9,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub const VERSION: &str = "0.20.1";
+pub const VERSION: &str = "0.20.2";
 
 const HELP_LINES: [&str; 14] = [
     "Usage: spellr [options] [files]",
