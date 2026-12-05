@@ -106,10 +106,10 @@ impl ReportData {
     }
 }
 
-pub fn export_data(data: &ReportData) -> FileReport {
+pub fn export_data(data: &mut ReportData) -> FileReport {
     FileReport {
-        stdout: String::from_utf8_lossy(&data.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&data.stderr).into_owned(),
+        stdout: take_string(&mut data.stdout),
+        stderr: take_string(&mut data.stderr),
         counts: data.counts,
         exit_code: data.exit_code,
         filenames: data
@@ -125,6 +125,11 @@ pub fn export_data(data: &ReportData) -> FileReport {
             .collect::<Vec<_>>()
             .join("\n"),
     }
+}
+
+fn take_string(bytes: &mut Vec<u8>) -> String {
+    String::from_utf8(std::mem::take(bytes))
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
 pub trait Reporter {
@@ -244,7 +249,7 @@ impl Reporter for NormalReporter {
     }
 
     fn export(&mut self) -> FileReport {
-        export_data(&self.data)
+        export_data(&mut self.data)
     }
 }
 
@@ -299,7 +304,7 @@ impl Reporter for WordlistReporter {
     }
 
     fn export(&mut self) -> FileReport {
-        export_data(&self.data)
+        export_data(&mut self.data)
     }
 }
 
@@ -338,7 +343,7 @@ impl Reporter for QuietReporter {
     }
 
     fn export(&mut self) -> FileReport {
-        export_data(&self.data)
+        export_data(&mut self.data)
     }
 }
 
@@ -408,7 +413,7 @@ impl Reporter for AutocorrectReporter {
     }
 
     fn export(&mut self) -> FileReport {
-        export_data(&self.data)
+        export_data(&mut self.data)
     }
 }
 
@@ -681,7 +686,7 @@ impl Reporter for InteractiveReporter {
     }
 
     fn export(&mut self) -> FileReport {
-        export_data(&self.data)
+        export_data(&mut self.data)
     }
 }
 
