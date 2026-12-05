@@ -2,7 +2,7 @@
 // configured excludes and includes and the project's .gitignore.
 
 use crate::config::Config;
-use crate::file::File;
+use crate::file::{relative_path, File};
 use crate::pattern::PatternSet;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -158,19 +158,5 @@ fn walk_all(directory: &Path, result: &mut Vec<PathBuf>) {
                 walk_all(&path, result);
             }
         }
-    }
-}
-
-fn relative_path(full: &Path, root: &Path) -> String {
-    let full_text = full.to_string_lossy();
-    let mut base = root.to_string_lossy().into_owned();
-    while base.len() > 1 && base.ends_with('/') {
-        base.pop();
-    }
-    let prefix = format!("{base}/");
-    if full_text.starts_with(&prefix) {
-        full_text[prefix.len()..].to_string()
-    } else {
-        full_text.into_owned()
     }
 }
