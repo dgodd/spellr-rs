@@ -11,6 +11,8 @@ mod pattern;
 mod report;
 mod suggest;
 mod term;
+#[cfg(test)]
+mod test_support;
 mod tokenizer;
 mod wordlist;
 mod yaml;

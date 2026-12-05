@@ -55,7 +55,9 @@ gtm
 hashbang
 hexdigit
 honouring
+honours
 hostname
+href
 htt
 https
 impl
@@ -70,9 +72,11 @@ lto
 macos
 mailto
 marhta
+maths
 metavar
 mispelled
 mpsc
+multibyte
 mutex
 noninfringement
 normalisation
@@ -104,6 +108,7 @@ tempfile
 tmp
 tokenize
 tokenizer
+tokenizes
 tokenizing
 toml
 tty
@@ -112,6 +117,7 @@ ubcdfghjklmnpqrstvwxyz
 uname
 unescape
 upcase
+uploader
 urls
 userinfo
 usize

@@ -1253,76 +1253,407 @@ fn min_alpha(text: &str, minimum: usize) -> bool {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::file::File;
     use crate::key_tuner::NaiveBayes;
     use crate::paths::Library;
+    use crate::test_support::temp_dir;
     use std::cell::Cell;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
-    fn terms(line: &str) -> Vec<String> {
-        let config = Config::new(PathBuf::from("/tmp/spellr-rs-tokenizer-test"), None);
+    const BODY: &str = "first line\n  second line\n🤷🏼‍♀️ 🇳🇿 char vs byte\ncafé";
+
+    fn empty_config() -> Config {
+        Config::new(PathBuf::from("/tmp/spellr-rs-tokenizer-test"), None)
+    }
+
+    fn dummy_file() -> Arc<File> {
+        Arc::new(File::new(PathBuf::from("check.txt"), PathBuf::from(".")))
+    }
+
+    fn tokens_with(text: &str, config: &Config, file: Arc<File>) -> Vec<Token> {
         let bayes = NaiveBayes::load(&Library::from_env(), config.key_heuristic_weight);
         let disabled = Cell::new(false);
-        let mut tokenizer = LineTokenizer::new(line, &config, &bayes, true, &disabled);
-        let mut result = Vec::new();
-        while !tokenizer.eos() {
-            if let Some(range) = tokenizer.next_term_range() {
-                if !tokenizer.disabled() {
-                    result.push(line[range].to_string());
+        let mut tokens = Vec::new();
+        let mut line_start = 0;
+        let mut line_number = 1;
+        while line_start < text.len() {
+            let line_end = text[line_start..]
+                .find('\n')
+                .map(|offset| line_start + offset + 1)
+                .unwrap_or(text.len());
+            let line_text = &text[line_start..line_end];
+            if !line_disabled(line_text) {
+                let mut tokenizer = LineTokenizer::new(line_text, config, &bayes, true, &disabled);
+                while !tokenizer.eos() {
+                    let Some(range) = tokenizer.next_term_range() else {
+                        continue;
+                    };
+                    if tokenizer.disabled() {
+                        continue;
+                    }
+                    let byte_start = range.start;
+                    let char_start = line_text[..byte_start].chars().count();
+                    tokens.push(Token {
+                        text: line_text[range].to_string(),
+                        line_text: line_text.to_string(),
+                        line_number,
+                        char_offset: char_start,
+                        byte_offset: byte_start,
+                        absolute_byte_offset: line_start + byte_start,
+                        file: file.clone(),
+                    });
                 }
             }
+            line_start = line_end;
+            line_number += 1;
         }
-        result
+        tokens
+    }
+
+    fn tokens(text: &str) -> Vec<Token> {
+        tokens_with(text, &empty_config(), dummy_file())
+    }
+
+    fn terms(text: &str) -> Vec<String> {
+        tokens(text).into_iter().map(|token| token.text).collect()
+    }
+
+    fn terms_with_config(text: &str, config: &Config) -> Vec<String> {
+        tokens_with(text, config, dummy_file())
+            .into_iter()
+            .map(|token| token.text)
+            .collect()
+    }
+
+    fn coordinates(text: &str) -> Vec<(usize, usize)> {
+        tokens(text)
+            .into_iter()
+            .map(|token| (token.line_number, token.char_offset))
+            .collect()
+    }
+
+    fn token(text: &str) -> Token {
+        Token {
+            text: text.to_string(),
+            line_text: text.to_string(),
+            line_number: 1,
+            char_offset: 0,
+            byte_offset: 0,
+            absolute_byte_offset: 0,
+            file: dummy_file(),
+        }
+    }
+
+    fn file_with(body: &str, name: &str) -> Arc<File> {
+        let directory = temp_dir(name);
+        let path = directory.join("foo");
+        std::fs::write(&path, body).expect("write the fixture");
+        Arc::new(File::new(path, directory))
     }
 
     #[test]
-    fn word_shapes_match_the_original() {
+    fn splits_tokens_by_spaces_and_colons() {
+        assert_eq!(terms("This line"), vec!["This", "line"]);
+        assert_eq!(terms("Spellr::Line"), vec!["Spellr", "Line"]);
+    }
+
+    #[test]
+    fn excludes_urls() {
         assert_eq!(
-            terms("HTTParty DVD's caf\u{e9} na\u{ef}ve"),
-            vec!["HTT", "Party", "DVD", "caf\u{e9}", "na\u{ef}ve"]
+            terms("click here https://google.com"),
+            vec!["click", "here"]
+        );
+        assert_eq!(terms("[link](ftp://example.org)"), vec!["link"]);
+        assert_eq!(terms("Dave <dave@example.com>"), vec!["Dave"]);
+        assert_eq!(
+            terms("read this http://google.com, and this http://apple.com"),
+            vec!["read", "this", "and", "this"]
+        );
+        assert_eq!(
+            terms("query https://the-google.com?query-string=whatever%2Bthing"),
+            vec!["query"]
+        );
+        assert_eq!(
+            terms("query https://the-google.com/?query-string=whatever%2Bthing"),
+            vec!["query"]
+        );
+        assert!(terms("https://external.xx.fbcdn.net/safe_image.php").is_empty());
+        assert!(terms("https://www.in-ulm.de/~mascheck/various/shebang").is_empty());
+        assert!(terms("whatever.com/whatever").is_empty());
+        assert_eq!(terms("whatever.com(this)"), vec!["whatever", "com", "this"]);
+        assert_eq!(terms("whatever.co.nz(this)"), vec!["whatever", "this"]);
+        assert!(terms("localhost:80/whatever").is_empty());
+        assert!(terms("127.0.0.1:80/whatever").is_empty());
+        assert_eq!(terms("click here //google.com"), vec!["click", "here"]);
+        assert_eq!(terms("this//that"), vec!["this", "that"]);
+        assert_eq!(terms("href=\"mailto:robot@dana.sh\""), vec!["href"]);
+        assert_eq!(terms("send here: robot@dana.sh"), vec!["send", "here"]);
+    }
+
+    #[test]
+    fn excludes_short_words_by_default() {
+        assert_eq!(terms("to be or not to be"), vec!["not"]);
+    }
+
+    #[test]
+    fn honours_a_configured_minimum_length() {
+        let directory = temp_dir("tokenizer-min-length");
+        std::fs::write(directory.join(".spellr.yml"), "word_minimum_length: 2\n")
+            .expect("write the config");
+        let config = Config::new(directory, None);
+        assert_eq!(
+            terms_with_config("to be or not to be", &config),
+            vec!["to", "be", "or", "not", "to", "be"]
         );
     }
 
     #[test]
-    fn skips_urls_keys_hex_and_sequences() {
-        assert!(terms("https://example.com/path?q=1").is_empty());
-        assert!(terms("#deadbe").is_empty());
-        assert!(terms("e2mmap").is_empty());
-        assert!(terms("abc123def456").is_empty());
-        assert!(terms("abcdef").is_empty());
-        assert!(terms("aaaa").is_empty());
+    fn excludes_hex_numbers_and_maths() {
+        assert!(terms("#bac 0xfed").is_empty());
+        assert!(terms("bac1fed").is_empty());
+        assert_eq!(terms("#background"), vec!["background"]);
+        assert_eq!(
+            terms("color: #fee; background: #fad"),
+            vec!["color", "background"]
+        );
+        assert!(terms("3.14 100 4,000").is_empty());
+        assert!(terms("1+1 1/2 10>4 15-10").is_empty());
+        assert!(terms("http://www.the4wd.com").is_empty());
+    }
+
+    #[test]
+    fn splits_url_encoded_pieces() {
+        assert_eq!(
+            terms("search%5Baccount_type"),
+            vec!["search", "account", "type"]
+        );
+    }
+
+    #[test]
+    fn tokenizes_html_and_css() {
+        assert_eq!(
+            terms("<a style=\"background: red\">"),
+            vec!["style", "background", "red"]
+        );
+    }
+
+    #[test]
+    fn handles_apostrophes() {
+        assert_eq!(
+            terms("Didn't shouldn't could've o'clock"),
+            vec!["Didn't", "shouldn't", "could've", "o'clock"]
+        );
+        assert_eq!(
+            terms("\"Didn't\" 'shouldn't' <could've> 'o'clock'"),
+            vec!["Didn't", "shouldn't", "could've", "o'clock"]
+        );
+        assert_eq!(terms("do's and don't's"), vec!["and", "don't"]);
+        assert_eq!(terms("DO'S AND DON'T'S"), vec!["AND", "DON'T"]);
+        assert_eq!(terms("TheThing's"), vec!["The", "Thing"]);
+        assert_eq!(terms("DVD's and URI's"), vec!["DVD", "and", "URI"]);
+        assert_eq!(terms("DVDs and URIs"), vec!["DVD", "and", "URI"]);
+    }
+
+    #[test]
+    fn splits_separators_and_case() {
+        assert_eq!(
+            terms("this_that_the_other"),
+            vec!["this", "that", "the", "other"]
+        );
+        assert_eq!(
+            terms("SCREAMING_SNAKE_CASE"),
+            vec!["SCREAMING", "SNAKE", "CASE"]
+        );
+        assert_eq!(
+            terms("align-items:center"),
+            vec!["align", "items", "center"]
+        );
+        assert_eq!(terms("CAPS-WITH-DASHES"), vec!["CAPS", "WITH", "DASHES"]);
+        assert_eq!(
+            terms("CamelCase littleBig"),
+            vec!["Camel", "Case", "little", "Big"]
+        );
+        assert_eq!(
+            terms("HTTParty GoogleAPI"),
+            vec!["HTT", "Party", "Google", "API"]
+        );
+        assert_eq!(terms("MAssetUploader"), vec!["Asset", "Uploader"]);
+    }
+
+    #[test]
+    fn excludes_things_that_look_like_keys() {
+        assert!(terms("a0bcdefA12g2ABhAibCjA0DEFGjkHIJlKLmMnNOopqR1r012Ss").is_empty());
+        assert!(terms("AB/abcABCa0abAaABC0bAaABaABC").is_empty());
+        // Built from short pieces so secret scanners do not match the
+        // synthetic key-shaped fixture.
+        let key_shaped = format!("SG.{}.{}a", "A0".repeat(11), "a0A".repeat(14));
+        assert!(terms(&key_shaped).is_empty());
+        assert!(terms("xy1xy2xy3").is_empty());
+        assert!(terms(&"long1".repeat(41)).is_empty());
+    }
+
+    #[test]
+    fn excludes_escape_sequences() {
+        assert_eq!(
+            terms("\\never \\rate /\\Atheist\\Seat/ \\there"),
+            vec!["ever", "ate", "theist", "eat", "here"]
+        );
+        assert_eq!(terms("\\033[0mother \\e[36;1meat"), vec!["other", "eat"]);
     }
 
     #[test]
     fn disable_and_enable_span_lines() {
-        let config = Config::new(PathBuf::from("/tmp/spellr-rs-tokenizer-test"), None);
-        let bayes = NaiveBayes::load(&Library::from_env(), config.key_heuristic_weight);
-        let disabled = Cell::new(false);
-        assert!(terms_context("spellr:disable", &config, &bayes, &disabled).is_empty());
-        assert!(disabled.get());
-        assert!(terms_context("teh mispelled", &config, &bayes, &disabled).is_empty());
-        assert!(terms_context("spellr:enable", &config, &bayes, &disabled).is_empty());
-        assert!(!disabled.get());
         assert_eq!(
-            terms_context("teh mispelled", &config, &bayes, &disabled),
-            vec!["teh", "mispelled"]
+            terms("this spellr:disable and spellr:enable that"),
+            vec!["this", "that"]
+        );
+        assert_eq!(
+            terms("this\nspellr:disable\nand\nspellr:enable\nthat"),
+            vec!["this", "that"]
         );
     }
 
-    fn terms_context(
-        line: &str,
-        config: &Config,
-        bayes: &NaiveBayes,
-        disabled: &Cell<bool>,
-    ) -> Vec<String> {
-        let mut tokenizer = LineTokenizer::new(line, config, bayes, true, disabled);
-        let mut result = Vec::new();
-        while !tokenizer.eos() {
-            if let Some(range) = tokenizer.next_term_range() {
-                if !tokenizer.disabled() {
-                    result.push(line[range].to_string());
-                }
-            }
-        }
-        result
+    #[test]
+    fn disable_line_excludes_the_whole_line() {
+        assert!(terms("this spellr:disable-line and that").is_empty());
+        assert!(terms("spellr:disable-line this and that").is_empty());
+        assert!(terms("this and that spellr:disable-line").is_empty());
+        assert_eq!(
+            terms("this and that\nthen spellr:disable-line another\nfinally"),
+            vec!["this", "and", "that", "finally"]
+        );
+    }
+
+    #[test]
+    fn tracks_line_and_column_positions() {
+        assert_eq!(
+            coordinates("first line\nsecond line"),
+            vec![(1, 0), (1, 6), (2, 0), (2, 7)]
+        );
+        assert_eq!(
+            coordinates("first line\n\nsecond line"),
+            vec![(1, 0), (1, 6), (3, 0), (3, 7)]
+        );
+        assert_eq!(
+            coordinates("first line\r\nsecond line"),
+            vec![(1, 0), (1, 6), (2, 0), (2, 7)]
+        );
+    }
+
+    #[test]
+    fn tracks_locations_in_multibyte_text() {
+        let tokens = tokens(BODY);
+        assert_eq!(tokens.len(), 7);
+        assert_eq!(
+            (
+                tokens[0].line_number,
+                tokens[0].char_offset,
+                tokens[0].byte_offset,
+                tokens[0].absolute_byte_offset
+            ),
+            (1, 0, 0, 0)
+        );
+        assert_eq!(
+            (
+                tokens[1].line_number,
+                tokens[1].char_offset,
+                tokens[1].byte_offset
+            ),
+            (1, 6, 6)
+        );
+        assert_eq!(
+            (
+                tokens[2].line_number,
+                tokens[2].char_offset,
+                tokens[2].absolute_byte_offset
+            ),
+            (2, 2, 13)
+        );
+        assert_eq!(
+            (
+                tokens[4].line_number,
+                tokens[4].char_offset,
+                tokens[4].byte_offset,
+                tokens[4].absolute_byte_offset
+            ),
+            (3, 9, 27, 52)
+        );
+        assert_eq!(
+            (
+                tokens[5].line_number,
+                tokens[5].char_offset,
+                tokens[5].byte_offset,
+                tokens[5].absolute_byte_offset
+            ),
+            (3, 17, 35, 60)
+        );
+        assert_eq!(
+            (
+                tokens[6].line_number,
+                tokens[6].char_offset,
+                tokens[6].byte_offset,
+                tokens[6].absolute_byte_offset
+            ),
+            (4, 0, 0, 65)
+        );
+        assert_eq!(tokens[6].text.chars().count(), 4);
+        assert_eq!(tokens[6].text.len(), 5);
+    }
+
+    #[test]
+    fn classifies_case() {
+        assert_eq!(token("word").case_method(), CaseMethod::Downcase);
+        assert_eq!(token("Word").case_method(), CaseMethod::Capitalize);
+        assert_eq!(token("WORD").case_method(), CaseMethod::Upcase);
+        assert_eq!(token("WoRD").case_method(), CaseMethod::Itself);
+        assert_eq!(
+            token("\u{645}\u{631}\u{62d}\u{628}\u{627}").case_method(),
+            CaseMethod::Itself
+        );
+    }
+
+    #[test]
+    fn replaces_a_token_at_the_beginning() {
+        let file = file_with(BODY, "token-replace-start");
+        let tokens = tokens_with(BODY, &empty_config(), file.clone());
+        tokens[0].replace("initial");
+        assert_eq!(
+            std::fs::read_to_string(file.path()).unwrap(),
+            "initial line\n  second line\n🤷🏼‍♀️ 🇳🇿 char vs byte\ncafé"
+        );
+    }
+
+    #[test]
+    fn replaces_a_token_on_another_line() {
+        let file = file_with(BODY, "token-replace-line");
+        let tokens = tokens_with(BODY, &empty_config(), file.clone());
+        tokens[2].replace("subsequent");
+        assert_eq!(
+            std::fs::read_to_string(file.path()).unwrap(),
+            "first line\n  subsequent line\n🤷🏼‍♀️ 🇳🇿 char vs byte\ncafé"
+        );
+    }
+
+    #[test]
+    fn replaces_a_token_after_multibyte_text() {
+        let file = file_with(BODY, "token-replace-multibyte");
+        let tokens = tokens_with(BODY, &empty_config(), file.clone());
+        tokens[4].replace("character");
+        assert_eq!(
+            std::fs::read_to_string(file.path()).unwrap(),
+            "first line\n  second line\n🤷🏼‍♀️ 🇳🇿 character vs byte\ncafé"
+        );
+    }
+
+    #[test]
+    fn replaces_the_last_multibyte_token() {
+        let file = file_with(BODY, "token-replace-last");
+        let tokens = tokens_with(BODY, &empty_config(), file.clone());
+        tokens[6].replace("cafe");
+        assert_eq!(
+            std::fs::read_to_string(file.path()).unwrap(),
+            "first line\n  second line\n🤷🏼‍♀️ 🇳🇿 char vs byte\ncafe"
+        );
     }
 }

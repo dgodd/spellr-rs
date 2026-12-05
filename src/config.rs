@@ -325,4 +325,80 @@ mod tests {
             .any(|language| language.name == "english"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    fn config_with(name: &str, body: &str) -> Config {
+        let dir = crate::test_support::temp_dir(name);
+        std::fs::write(dir.join(".spellr.yml"), body).expect("write the config");
+        Config::new(dir, None)
+    }
+
+    #[test]
+    fn project_arrays_and_language_maps_merge() {
+        let config = config_with(
+            "config-merge",
+            "includes:\n  - '*.*'\nexcludes:\n  - '*.rb'\nlanguages:\n  french: {}\n",
+        );
+        assert!(config.includes.contains(&"*.*".to_string()));
+        assert!(config.excludes.contains(&"*.rb".to_string()));
+        let names: Vec<&str> = config
+            .languages
+            .iter()
+            .map(|language| language.name.as_str())
+            .collect();
+        assert!(names.contains(&"french"));
+        assert!(names.contains(&"english"));
+    }
+
+    #[test]
+    fn rejects_conflicting_implicit_keys() {
+        let config = config_with("config-conflict", "languages:\n  ruby: {}\n  russian: {}\n");
+        let errors = config.validation_errors(false, true);
+        assert!(errors.contains(&"Config error: ruby & russian share the same language key (r). Please define one to be different with `key:`".to_string()));
+    }
+
+    #[test]
+    fn rejects_conflicting_explicit_keys() {
+        let config = config_with(
+            "config-conflict-explicit",
+            "languages:\n  english: {}\n  spanish:\n    key: e\n",
+        );
+        let errors = config.validation_errors(false, true);
+        assert!(errors.contains(&"Config error: english & spanish share the same language key (e). Please define one to be different with `key:`".to_string()));
+    }
+
+    #[test]
+    fn rejects_multicharacter_keys() {
+        let config = config_with(
+            "config-long-keys",
+            "languages:\n  english:\n    key: en\n  ruby:\n    key: ru\n",
+        );
+        assert_eq!(
+            config.validation_errors(false, true),
+            vec![
+                "Config error: english defines a key that is too long (en). Please change it to be a single character".to_string(),
+                "Config error: ruby defines a key that is too long (ru). Please change it to be a single character".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn interactive_cannot_combine_with_parallel() {
+        let config = config_with("config-interactive", "");
+        assert_eq!(
+            config.validation_errors(true, true),
+            vec!["CLI error: --interactive is incompatible with --parallel".to_string()]
+        );
+    }
+
+    #[test]
+    fn interactive_needs_a_terminal() {
+        let mut config = config_with("config-terminal", "");
+        config.parallel = false;
+        assert_eq!(
+            config.validation_errors(true, false),
+            vec![
+                "CLI error: --interactive is unavailable in a non-interactive terminal".to_string()
+            ]
+        );
+    }
 }

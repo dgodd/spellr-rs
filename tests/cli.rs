@@ -33,6 +33,10 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
 #[test]
 fn version_matches_the_package() {
     let directory = temp_dir("version");
@@ -129,6 +133,42 @@ fn disable_blocks_span_lines() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn reports_conflicting_language_keys() {
+    let directory = temp_dir("cli-config-conflict");
+    fs::write(
+        directory.join(".spellr.yml"),
+        "languages:\n  ruby: {}\n  russian: {}\n",
+    )
+    .expect("write the config");
+    let output = spellr(&directory, &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(stderr(&output).contains("ruby & russian share the same language key (r)"));
+}
+
+#[test]
+fn reports_a_missing_config_file() {
+    let directory = temp_dir("cli-config-missing");
+    let output = spellr(&directory, &["--config", "missing.yml"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(stderr(&output).contains("not found or not readable"));
+}
+
+#[test]
+fn interactive_and_parallel_conflict_in_either_order() {
+    for arguments in [
+        ["--interactive", "--parallel"],
+        ["--parallel", "--interactive"],
+    ] {
+        let directory = temp_dir("cli-config-interactive");
+        let output = spellr(&directory, &arguments);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stderr(&output).contains("--interactive is incompatible with --parallel"));
+    }
 }
 
 #[test]
