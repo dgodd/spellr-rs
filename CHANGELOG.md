@@ -1,3 +1,10 @@
+# Unreleased
+
+- Respect `.git/info/exclude`, nested `.gitignore` files and the global
+  excludes file (`core.excludesFile` or `$XDG_CONFIG_HOME/git/ignore`) when
+  selecting files, as the Ruby gem's `fast_ignore` does; keep git ignore
+  rules apart from the configured `excludes` so a `!` line cannot undo one
+
 # v0.20.3
 
 - Port the reference tokenizer, token-location, config, wordlist, file-list

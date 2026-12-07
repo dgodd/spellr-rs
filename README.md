@@ -39,6 +39,12 @@ against the iyi binary on:
 * `--wordlist` output and `--autocorrect` file contents;
 * `--dry-run`, `--help`, `--version` and config errors.
 
+File selection honours the same git ignore sources as the Ruby gem's
+`fast_ignore` 0.17: the global excludes file (`core.excludesFile`, else
+`$XDG_CONFIG_HOME/git/ignore`), `.git/info/exclude`, the root `.gitignore`
+and every nested `.gitignore`, scoped to its directory. `[includeIf]`
+sections of git config are not followed.
+
 `--parallel` is real (`MIN_PARALLEL_FILES = 64`, at most 4 workers), and its
 output is identical to `--no-parallel`. Unlike iyi, the wordlists and the
 classifier are shared by the workers rather than reloaded per worker.
@@ -97,6 +103,7 @@ python3 bench/bench.py --synth
 | `src/cli.rs` | argument parsing, help, dispatch |
 | `src/config.rs`, `src/yaml.rs` | config merge, languages, wordlists |
 | `src/file_list.rs`, `src/pattern.rs`, `src/file.rs` | file selection and reads |
+| `src/gitignore.rs` | git ignore files and the global excludes file |
 | `src/check.rs` | serial and parallel checking |
 | `src/tokenizer.rs`, `src/term.rs` | word scanning |
 | `src/report.rs` | reporters and output |

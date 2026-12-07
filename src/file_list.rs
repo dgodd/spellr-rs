@@ -1,8 +1,9 @@
 // The files to check: everything under the working directory, honouring the
-// configured excludes and includes and the project's .gitignore.
+// configured excludes and includes and git's ignore files (see gitignore.rs).
 
 use crate::config::Config;
 use crate::file::{relative_path, File};
+use crate::gitignore::GitIgnore;
 use crate::pattern::PatternSet;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::sync::Arc;
 
 pub fn list(patterns: &[String], config: &Config) -> Vec<Arc<File>> {
     let root = config.pwd.clone();
-    let ignore = build_ignore_rules(config);
+    let mut ignore = Ignore::new(config);
     let allow = if config.suppress_file_rules {
         PatternSet::default()
     } else {
@@ -19,10 +20,10 @@ pub fn list(patterns: &[String], config: &Config) -> Vec<Arc<File>> {
 
     let mut candidates: Vec<PathBuf> = Vec::new();
     if patterns.is_empty() {
-        collect_directory(&root, &root, &mut candidates, &ignore, config);
+        collect_directory(&root, &root, &mut candidates, &mut ignore);
     } else {
         for pattern in patterns {
-            expand(pattern, &root, &mut candidates, &ignore, config);
+            expand(pattern, &root, &mut candidates, &mut ignore);
         }
     }
 
@@ -34,7 +35,7 @@ pub fn list(patterns: &[String], config: &Config) -> Vec<Arc<File>> {
             continue;
         }
         let relative = relative_path(&path, &root);
-        if !config.suppress_file_rules && ignore.ignores(&relative, false, None) {
+        if ignore.ignores_file(&path, &relative) {
             continue;
         }
         if !allow.is_empty() && !allow.allows(&relative, false, None) {
@@ -49,34 +50,66 @@ pub fn list(patterns: &[String], config: &Config) -> Vec<Arc<File>> {
         .collect()
 }
 
-fn build_ignore_rules(config: &Config) -> PatternSet {
-    if config.suppress_file_rules {
-        return PatternSet::default();
-    }
-    let mut patterns = config.excludes.clone();
-    let gitignore = config.pwd.join(".gitignore");
-    if let Ok(text) = std::fs::read_to_string(&gitignore) {
-        for line in text.lines() {
-            let stripped = line.trim();
-            if stripped.is_empty() || stripped.starts_with('#') {
-                continue;
-            }
-            patterns.push(stripped.to_string());
+/// The configured excludes and git's ignore rules, kept apart as the Ruby
+/// gem keeps them: a path is skipped if either ignores it, so a `!` line in a
+/// .gitignore cannot bring back a configured exclude. Both are off with
+/// `suppress_file_rules`.
+struct Ignore {
+    excludes: PatternSet,
+    git: Option<GitIgnore>,
+}
+
+impl Ignore {
+    fn new(config: &Config) -> Ignore {
+        if config.suppress_file_rules {
+            return Ignore {
+                excludes: PatternSet::default(),
+                git: None,
+            };
+        }
+        Ignore {
+            excludes: PatternSet::new(&config.excludes),
+            git: Some(GitIgnore::new(&config.pwd)),
         }
     }
-    PatternSet::new(&patterns)
+
+    /// Called on entering a directory, before its children are judged.
+    fn enter_directory(&mut self, directory: &Path) {
+        if let Some(git) = &mut self.git {
+            git.load_directory(directory);
+        }
+    }
+
+    fn ignores_directory(&self, relative: &str) -> bool {
+        self.ignores(relative, true)
+    }
+
+    fn ignores_file(&mut self, path: &Path, relative: &str) -> bool {
+        if let Some(git) = &mut self.git {
+            git.load_ancestors(path);
+        }
+        self.ignores(relative, false)
+    }
+
+    fn ignores(&self, relative: &str, directory: bool) -> bool {
+        self.excludes.ignores(relative, directory, None)
+            || self
+                .git
+                .as_ref()
+                .is_some_and(|git| git.ignores(relative, directory))
+    }
 }
 
 fn collect_directory(
     directory: &Path,
     root: &Path,
     result: &mut Vec<PathBuf>,
-    ignore: &PatternSet,
-    config: &Config,
+    ignore: &mut Ignore,
 ) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
+    ignore.enter_directory(directory);
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .collect();
@@ -89,23 +122,17 @@ fn collect_directory(
         if metadata.file_type().is_symlink() {
             result.push(path);
         } else if metadata.is_dir() {
-            if !config.suppress_file_rules && ignore.ignores(&relative, true, None) {
+            if ignore.ignores_directory(&relative) {
                 continue;
             }
-            collect_directory(&path, root, result, ignore, config);
+            collect_directory(&path, root, result, ignore);
         } else {
             result.push(path);
         }
     }
 }
 
-fn expand(
-    pattern: &str,
-    root: &Path,
-    result: &mut Vec<PathBuf>,
-    ignore: &PatternSet,
-    config: &Config,
-) {
+fn expand(pattern: &str, root: &Path, result: &mut Vec<PathBuf>, ignore: &mut Ignore) {
     let absolute = if pattern.starts_with('/') {
         PathBuf::from(pattern)
     } else {
@@ -113,7 +140,7 @@ fn expand(
     };
     if let Ok(metadata) = std::fs::symlink_metadata(&absolute) {
         if metadata.is_dir() && !metadata.file_type().is_symlink() {
-            collect_directory(&absolute, root, result, ignore, config);
+            collect_directory(&absolute, root, result, ignore);
         } else {
             result.push(absolute);
         }
@@ -216,6 +243,36 @@ mod tests {
         let dir = setup("file-list-gitignore");
         std::fs::write(dir.join(".gitignore"), "foo*\n!spec/foo*\n").expect("write .gitignore");
         assert_eq!(relative(&dir, &[]), vec![".gitignore", "spec/foo_spec.rb"]);
+    }
+
+    #[test]
+    fn honours_nested_gitignores_and_info_exclude() {
+        let dir = setup("file-list-nested-gitignore");
+        std::fs::create_dir_all(dir.join(".jj/repo")).expect("create .jj");
+        std::fs::write(dir.join(".jj/.gitignore"), "/*\n").expect("write .jj/.gitignore");
+        std::fs::write(dir.join(".jj/repo/store"), "").expect("write the fixture");
+        std::fs::write(dir.join("spec/.gitignore"), "*.rb\n").expect("write spec/.gitignore");
+        std::fs::create_dir_all(dir.join(".git/info")).expect("create .git/info");
+        std::fs::write(dir.join(".git/info/exclude"), "foo.rb\n").expect("write the exclude");
+        assert_eq!(relative(&dir, &[]), vec!["foo/bar.txt", "spec/.gitignore"]);
+        // a file named on the command line still sees its directory's rules
+        assert!(relative(&dir, &["spec/foo_spec.rb"]).is_empty());
+    }
+
+    #[test]
+    fn a_gitignore_negation_does_not_undo_an_exclude() {
+        let dir = setup("file-list-negation-exclude");
+        std::fs::write(dir.join(".spellr.yml"), "excludes:\n  - foo.rb\n").expect("write");
+        std::fs::write(dir.join(".gitignore"), "!foo.rb\n").expect("write .gitignore");
+        assert_eq!(
+            relative(&dir, &[]),
+            vec![
+                ".gitignore",
+                ".spellr.yml",
+                "foo/bar.txt",
+                "spec/foo_spec.rb"
+            ]
+        );
     }
 
     #[test]

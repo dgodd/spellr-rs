@@ -10,6 +10,10 @@ struct Rule {
     /// The pattern compiled once, so matching does not collect it again.
     pattern_chars: Vec<char>,
     anchored: bool,
+    /// The directory a nested .gitignore lives in, without a trailing slash;
+    /// empty for rules that apply from the root. A scoped rule only sees paths
+    /// inside that directory, relative to it.
+    base: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -31,6 +35,12 @@ impl PatternSet {
     }
 
     pub fn add(&mut self, pattern: &str) {
+        self.add_within(pattern, "");
+    }
+
+    /// Adds a rule that applies inside `base` only, as a line of the
+    /// .gitignore in that directory does.
+    pub fn add_within(&mut self, pattern: &str, base: &str) {
         let text = pattern.trim();
         if text.is_empty() {
             return;
@@ -43,6 +53,7 @@ impl PatternSet {
                 pattern: String::new(),
                 pattern_chars: Vec::new(),
                 anchored: false,
+                base: String::new(),
             });
             return;
         }
@@ -74,6 +85,7 @@ impl PatternSet {
             pattern: text.to_string(),
             pattern_chars: text.chars().collect(),
             anchored,
+            base: base.trim_matches('/').to_string(),
         });
     }
 
@@ -82,6 +94,17 @@ impl PatternSet {
         let mut result = 0;
         for rule in &self.rules {
             for &(candidate, is_directory) in &candidates {
+                let candidate = if rule.base.is_empty() {
+                    candidate
+                } else {
+                    match candidate
+                        .strip_prefix(rule.base.as_str())
+                        .and_then(|rest| rest.strip_prefix('/'))
+                    {
+                        Some(rest) if !rest.is_empty() => rest,
+                        _ => continue,
+                    }
+                };
                 let matched = if let Some(shebang) = &rule.shebang {
                     first_line
                         .map(|line| line.starts_with("#!") && line.contains(shebang.as_str()))

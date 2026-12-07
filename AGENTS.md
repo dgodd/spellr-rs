@@ -79,6 +79,11 @@ Useful quirks that are easy to break:
 - Wordlist membership is cached per normalised term; removing the cache
   makes repeated text several times slower.
 - `--parallel` and `--no-parallel` must produce identical output.
+- Git ignore rules (global excludes, `.git/info/exclude`, root and nested
+  `.gitignore`) are a separate group from the configured `excludes`: a path
+  is skipped if either ignores it, so `!x` in a `.gitignore` cannot undo an
+  exclude. Nested files are loaded as the walk enters each directory, and
+  for an explicit path, from its ancestors.
 
 ## Parallel model
 
@@ -121,6 +126,7 @@ in `README.md`; do not benchmark debug builds.
 | `src/cli.rs` | argument parsing, help, dispatch |
 | `src/config.rs`, `src/yaml.rs` | config merge, languages, wordlists |
 | `src/file_list.rs`, `src/pattern.rs`, `src/file.rs` | file selection and reads |
+| `src/gitignore.rs` | git ignore files and the global excludes file |
 | `src/check.rs` | serial and parallel checking |
 | `src/tokenizer.rs`, `src/term.rs` | word scanning |
 | `src/report.rs` | reporters and output |
