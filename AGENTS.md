@@ -79,6 +79,8 @@ Useful quirks that are easy to break:
 - Wordlist membership is cached per normalised term; removing the cache
   makes repeated text several times slower.
 - `--parallel` and `--no-parallel` must produce identical output.
+- `SEQUENTIAL_LETTERS_RE` matches a run as short as a lone `a` when no
+  letter follows, so `a'la` yields no term; do not require three letters.
 - Git ignore rules (global excludes, `.git/info/exclude`, root and nested
   `.gitignore`) are a separate group from the configured `excludes`: a path
   is skipped if either ignores it, so `!x` in a `.gitignore` cannot undo an

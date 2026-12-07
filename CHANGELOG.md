@@ -4,6 +4,8 @@
   excludes file (`core.excludesFile` or `$XDG_CONFIG_HOME/git/ignore`) when
   selecting files, as the Ruby gem's `fast_ignore` does; keep git ignore
   rules apart from the configured `excludes` so a `!` line cannot undo one
+- Skip a lone `a` or `ab` before a non-letter as a sequential-letters run,
+  as Ruby does, so `a'la` is no longer reported
 
 # v0.20.3
 

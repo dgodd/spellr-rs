@@ -997,7 +997,7 @@ impl<'a> LineTokenizer<'a> {
                 }
                 expected += 1;
             }
-            if count < 3 {
+            if count == 0 {
                 return false;
             }
             if self.byte_pos + count < self.bytes.len()
@@ -1027,7 +1027,7 @@ impl<'a> LineTokenizer<'a> {
             }
             expected = char::from_u32(expected as u32 + 1).unwrap_or('z');
         }
-        if count < 3 {
+        if count == 0 {
             return false;
         }
         if start + count < self.chars.len() && letter(self.chars[start + count]) {
@@ -1356,6 +1356,16 @@ mod tests {
     fn splits_tokens_by_spaces_and_colons() {
         assert_eq!(terms("This line"), vec!["This", "line"]);
         assert_eq!(terms("Spellr::Line"), vec!["Spellr", "Line"]);
+    }
+
+    #[test]
+    fn skips_short_alphabet_runs_before_an_apostrophe() {
+        // Ruby's SEQUENTIAL_LETTERS_RE matches a lone "a" (or "ab") that is
+        // not followed by a letter, so the apostrophe never joins it to a term.
+        assert_eq!(terms("name a'la google"), vec!["name", "google"]);
+        assert_eq!(terms("ab'out A'LA"), vec!["out"]);
+        assert_eq!(terms("a'la café"), vec!["café"]);
+        assert_eq!(terms("aren't"), vec!["aren't"]);
     }
 
     #[test]
