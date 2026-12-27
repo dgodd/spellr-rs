@@ -103,6 +103,7 @@ fn check_one(file: &Arc<File>, config: &Config, bayes: &NaiveBayes, reporter: &m
             reporter.data_mut().warn(&message);
         }
         Some(content) => {
+            file.remember_first_line(content.as_bytes());
             check_file_with(file, &content, config, bayes, reporter);
             reporter.data_mut().counts.checked += 1;
         }

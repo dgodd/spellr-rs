@@ -5,6 +5,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// How much of a file is read to find a shebang line.
+const FIRST_LINE_LIMIT: usize = 256;
+
 #[derive(Debug)]
 pub struct File {
     path: PathBuf,
@@ -38,23 +41,25 @@ impl File {
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    pub fn first_line(&self) -> Option<String> {
+    /// The start of the file's first line, for shebang rules; read once.
+    pub fn first_line(&self) -> Option<&str> {
         self.first_line
             .get_or_init(|| {
-                if !self.path.exists() {
-                    return None;
-                }
                 let handle = std::fs::File::open(&self.path).ok()?;
-                let mut buffer = Vec::with_capacity(256);
-                let _ = handle.take(256).read_to_end(&mut buffer);
-                let at = buffer.iter().position(|byte| *byte == b'\n');
-                let line = match at {
-                    Some(index) => &buffer[..index],
-                    None => &buffer[..],
-                };
-                Some(String::from_utf8_lossy(line).into_owned())
+                let mut buffer = Vec::with_capacity(FIRST_LINE_LIMIT);
+                let _ = handle
+                    .take(FIRST_LINE_LIMIT as u64)
+                    .read_to_end(&mut buffer);
+                Some(first_line_of(&buffer))
             })
-            .clone()
+            .as_deref()
+    }
+
+    /// Record the first line from contents already read, so checking the
+    /// file's languages does not open it again.
+    pub fn remember_first_line(&self, contents: &[u8]) {
+        let head = &contents[..contents.len().min(FIRST_LINE_LIMIT)];
+        let _ = self.first_line.set(Some(first_line_of(head)));
     }
 
     /// Replace `byte_len` bytes at `byte_start` with `replacement`.
@@ -85,6 +90,14 @@ pub fn relative_path(path: &Path, root: &Path) -> String {
     }
 }
 
+fn first_line_of(head: &[u8]) -> String {
+    let line = match head.iter().position(|byte| *byte == b'\n') {
+        Some(index) => &head[..index],
+        None => head,
+    };
+    String::from_utf8_lossy(line).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,9 +109,36 @@ mod tests {
         let path = dir.join("script.rb");
         std::fs::write(&path, "#!/usr/bin/env ruby\nbody\n").expect("write the fixture");
         let file = File::new(path.clone(), dir);
-        assert_eq!(file.first_line().as_deref(), Some("#!/usr/bin/env ruby"));
+        assert_eq!(file.first_line(), Some("#!/usr/bin/env ruby"));
         std::fs::write(&path, "changed\n").expect("rewrite the fixture");
-        assert_eq!(file.first_line().as_deref(), Some("#!/usr/bin/env ruby"));
+        assert_eq!(file.first_line(), Some("#!/usr/bin/env ruby"));
+    }
+
+    #[test]
+    fn a_remembered_first_line_matches_a_read_one() {
+        let dir = temp_dir("file-first-line-remembered");
+        let long = format!("#!/usr/bin/env ruby {}\nbody\n", "x".repeat(400));
+        for body in [
+            "#!/usr/bin/env ruby\nbody\n",
+            "no newline",
+            "",
+            long.as_str(),
+        ] {
+            let path = dir.join("script");
+            std::fs::write(&path, body).expect("write the fixture");
+            let read = File::new(path.clone(), dir.clone());
+            let remembered = File::new(path, dir.clone());
+            remembered.remember_first_line(body.as_bytes());
+            std::fs::write(remembered.path(), "changed\n").expect("rewrite the fixture");
+            assert_eq!(
+                remembered.first_line(),
+                Some(&body[..body.find('\n').unwrap_or(body.len()).min(256)])
+            );
+            std::fs::write(read.path(), body).expect("restore the fixture");
+            assert_eq!(read.first_line(), remembered.first_line());
+        }
+        let missing = File::new(dir.join("missing"), dir);
+        assert_eq!(missing.first_line(), None);
     }
 
     #[test]
@@ -106,15 +146,13 @@ mod tests {
         let dir = temp_dir("file-first-line-crlf");
         let crlf = dir.join("crlf");
         std::fs::write(&crlf, "#!ruby\r\nbody\n").expect("write the fixture");
-        let line = File::new(crlf, dir.clone()).first_line().unwrap();
+        let file = File::new(crlf, dir.clone());
+        let line = file.first_line().unwrap();
         assert!(line.starts_with("#!ruby"), "first line: {line:?}");
 
         let plain = dir.join("plain");
         std::fs::write(&plain, "#!ruby").expect("write the fixture");
-        assert_eq!(
-            File::new(plain, dir).first_line().as_deref(),
-            Some("#!ruby")
-        );
+        assert_eq!(File::new(plain, dir).first_line(), Some("#!ruby"));
     }
 
     #[test]

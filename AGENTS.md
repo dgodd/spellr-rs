@@ -113,6 +113,10 @@ these properties when changing them:
   line index, count lines or validate UTF-8 on load. Indexing the 2.6 MB
   english list used to be most of a small run's time. `words()` decodes
   lazily, for suggestions only.
+- Every file is matched against every language's patterns. `pattern::Glob`
+  compiles plain names and `*.ext` to `==` and `ends_with`, and matches
+  ASCII paths by byte; `check_one` hands the contents it read to
+  `File::remember_first_line` so shebang rules do not reopen the file.
 - `check` borrows each file's contents and only re-reads on a restart.
 - Wordlists are `Arc<Wordlist>` and cache membership per normalised term;
   removing the cache makes repeated text several times slower.

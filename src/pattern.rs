@@ -6,14 +6,75 @@ struct Rule {
     positive: bool,
     directory_only: bool,
     shebang: Option<String>,
-    pattern: String,
-    /// The pattern compiled once, so matching does not collect it again.
-    pattern_chars: Vec<char>,
-    anchored: bool,
+    /// Match the whole candidate path rather than only its last component.
+    whole_path: bool,
+    glob: Glob,
     /// The directory a nested .gitignore lives in, without a trailing slash;
     /// empty for rules that apply from the root. A scoped rule only sees paths
     /// inside that directory, relative to it.
     base: String,
+}
+
+/// A glob compiled once. Most patterns are a plain name or `*.ext`, which
+/// need no glob matching at all.
+#[derive(Clone, Debug)]
+enum Glob {
+    Literal(String),
+    /// `*` followed by a plain suffix, matched against a last component
+    /// (which has no `/` for the `*` to stop at).
+    Suffix(String),
+    General(Compiled),
+}
+
+/// A general glob as chars, and as bytes when it is ASCII.
+#[derive(Clone, Debug)]
+struct Compiled {
+    chars: Vec<char>,
+    bytes: Option<Vec<u8>>,
+}
+
+impl Compiled {
+    fn new(pattern: &str) -> Compiled {
+        Compiled {
+            chars: pattern.chars().collect(),
+            bytes: pattern.is_ascii().then(|| pattern.as_bytes().to_vec()),
+        }
+    }
+
+    /// ASCII text is matched byte by byte, which is the same as matching it
+    /// by char; anything else is collected into chars first.
+    fn matches(&self, text: &str) -> bool {
+        match &self.bytes {
+            Some(bytes) if text.is_ascii() => glob(bytes, text.as_bytes()),
+            _ => {
+                let text: Vec<char> = text.chars().collect();
+                glob(&self.chars, &text)
+            }
+        }
+    }
+}
+
+impl Glob {
+    fn new(pattern: &str, whole_path: bool) -> Glob {
+        let plain = |text: &str| !text.contains(['*', '?', '[']);
+        if plain(pattern) {
+            return Glob::Literal(pattern.to_string());
+        }
+        if let Some(suffix) = pattern.strip_prefix('*') {
+            if !whole_path && plain(suffix) {
+                return Glob::Suffix(suffix.to_string());
+            }
+        }
+        Glob::General(Compiled::new(pattern))
+    }
+
+    fn matches(&self, text: &str) -> bool {
+        match self {
+            Glob::Literal(literal) => literal == text,
+            Glob::Suffix(suffix) => text.ends_with(suffix.as_str()),
+            Glob::General(compiled) => compiled.matches(text),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -50,9 +111,8 @@ impl PatternSet {
                 positive: true,
                 directory_only: false,
                 shebang: Some(shebang.to_string()),
-                pattern: String::new(),
-                pattern_chars: Vec::new(),
-                anchored: false,
+                whole_path: false,
+                glob: Glob::Literal(String::new()),
                 base: String::new(),
             });
             return;
@@ -78,13 +138,13 @@ impl PatternSet {
         if text.is_empty() {
             return;
         }
+        let whole_path = anchored || text.contains('/');
         self.rules.push(Rule {
             positive,
             directory_only,
             shebang: None,
-            pattern: text.to_string(),
-            pattern_chars: text.chars().collect(),
-            anchored,
+            whole_path,
+            glob: Glob::new(text, whole_path),
             base: base.trim_matches('/').to_string(),
         });
     }
@@ -93,10 +153,9 @@ impl PatternSet {
     /// positive, or `None` when no rule matches: later rules override
     /// earlier ones, as in a gitignore file.
     fn last_match(&self, path: &str, directory: bool, first_line: Option<&str>) -> Option<bool> {
-        let candidates = ancestors_of(path, directory);
         let mut result = None;
         for rule in &self.rules {
-            for &(candidate, is_directory) in &candidates {
+            for (candidate, is_directory) in ancestors_of(path, directory) {
                 let candidate = if rule.base.is_empty() {
                     candidate
                 } else {
@@ -114,11 +173,11 @@ impl PatternSet {
                     })
                 } else if rule.directory_only && !is_directory {
                     false
-                } else if rule.anchored || rule.pattern.contains('/') {
-                    glob_match_chars(&rule.pattern_chars, candidate)
+                } else if rule.whole_path {
+                    rule.glob.matches(candidate)
                 } else {
                     let base = candidate.rsplit('/').next().unwrap_or(candidate);
-                    glob_match_chars(&rule.pattern_chars, base)
+                    rule.glob.matches(base)
                 };
                 if matched {
                     result = Some(rule.positive);
@@ -137,106 +196,102 @@ impl PatternSet {
     }
 }
 
-fn ancestors_of(path: &str, directory: bool) -> Vec<(&str, bool)> {
-    let mut found = Vec::new();
-    for (index, byte) in path.bytes().enumerate() {
-        if byte == b'/' {
-            found.push((&path[..index], true));
-        }
-    }
-    found.push((path, directory));
-    found
+/// Each directory above `path`, then `path` itself, with whether it is a
+/// directory.
+fn ancestors_of(path: &str, directory: bool) -> impl Iterator<Item = (&str, bool)> {
+    path.match_indices('/')
+        .map(move |(index, _)| (&path[..index], true))
+        .chain(std::iter::once((path, directory)))
 }
 
 pub fn glob_match(pattern: &str, text: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    glob_match_chars(&pattern, text)
+    Compiled::new(pattern).matches(text)
 }
 
-fn glob_match_chars(pattern: &[char], text: &str) -> bool {
-    let text: Vec<char> = text.chars().collect();
-    glob(pattern, &text)
+/// A unit of a glob: a byte of ASCII text or a char of anything else.
+trait Unit: Copy + Ord + From<u8> {}
+impl Unit for u8 {}
+impl Unit for char {}
+
+fn is<T: Unit>(unit: T, byte: u8) -> bool {
+    unit == T::from(byte)
 }
 
-fn glob(pattern: &[char], text: &[char]) -> bool {
-    if pattern.is_empty() {
+fn glob<T: Unit>(pattern: &[T], text: &[T]) -> bool {
+    let Some(&first) = pattern.first() else {
         return text.is_empty();
-    }
-    match pattern[0] {
-        '*' => {
-            if pattern.get(1) == Some(&'*') {
-                if pattern.get(2) == Some(&'/') {
-                    if glob(&pattern[3..], text) {
-                        return true;
-                    }
-                    for index in 0..text.len() {
-                        if text[index] == '/' && glob(&pattern[3..], &text[index + 1..]) {
-                            return true;
-                        }
-                    }
-                    false
-                } else {
-                    for index in 0..=text.len() {
-                        if glob(&pattern[2..], &text[index..]) {
-                            return true;
-                        }
-                    }
-                    false
-                }
-            } else {
-                let mut index = 0;
-                loop {
-                    if glob(&pattern[1..], &text[index..]) {
-                        return true;
-                    }
-                    if index >= text.len() || text[index] == '/' {
-                        return false;
-                    }
-                    index += 1;
-                }
+    };
+    let slash = |unit: &T| is(*unit, b'/');
+    if is(first, b'*') {
+        if pattern.get(1).is_some_and(|unit| is(*unit, b'*')) {
+            if pattern.get(2).is_some_and(slash) {
+                let rest = &pattern[3..];
+                return glob(rest, text)
+                    || (0..text.len())
+                        .any(|index| slash(&text[index]) && glob(rest, &text[index + 1..]));
             }
+            return (0..=text.len()).any(|index| glob(&pattern[2..], &text[index..]));
         }
-        '?' => !text.is_empty() && text[0] != '/' && glob(&pattern[1..], &text[1..]),
-        '[' => {
-            if text.is_empty() || text[0] == '/' {
+        let mut index = 0;
+        loop {
+            if glob(&pattern[1..], &text[index..]) {
+                return true;
+            }
+            if index >= text.len() || slash(&text[index]) {
                 return false;
             }
-            let mut index = 1;
-            let mut negated = false;
-            if pattern.get(index) == Some(&'!') || pattern.get(index) == Some(&'^') {
-                negated = true;
-                index += 1;
-            }
-            let mut matched = false;
-            let mut first = true;
-            while index < pattern.len() {
-                if pattern[index] == ']' && !first {
-                    break;
-                }
-                if pattern.get(index + 1) == Some(&'-')
-                    && pattern.get(index + 2).is_some_and(|c| *c != ']')
-                {
-                    let low = pattern[index];
-                    let high = pattern[index + 2];
-                    if text[0] >= low && text[0] <= high {
-                        matched = true;
-                    }
-                    index += 3;
-                } else {
-                    if pattern[index] == text[0] {
-                        matched = true;
-                    }
-                    index += 1;
-                }
-                first = false;
-            }
-            if index >= pattern.len() {
-                return false;
-            }
-            matched != negated && glob(&pattern[index + 1..], &text[1..])
+            index += 1;
         }
-        literal => !text.is_empty() && text[0] == literal && glob(&pattern[1..], &text[1..]),
     }
+    if is(first, b'?') {
+        return !text.is_empty() && !slash(&text[0]) && glob(&pattern[1..], &text[1..]);
+    }
+    if is(first, b'[') {
+        return bracket(pattern, text);
+    }
+    !text.is_empty() && text[0] == first && glob(&pattern[1..], &text[1..])
+}
+
+/// A `[...]` class at the start of `pattern`, then the rest of the glob.
+fn bracket<T: Unit>(pattern: &[T], text: &[T]) -> bool {
+    let Some(&target) = text.first() else {
+        return false;
+    };
+    if is(target, b'/') {
+        return false;
+    }
+    let mut index = 1;
+    let negated = pattern
+        .get(index)
+        .is_some_and(|unit| is(*unit, b'!') || is(*unit, b'^'));
+    if negated {
+        index += 1;
+    }
+    let mut matched = false;
+    let mut first = true;
+    while index < pattern.len() {
+        if is(pattern[index], b']') && !first {
+            break;
+        }
+        if pattern.get(index + 1).is_some_and(|unit| is(*unit, b'-'))
+            && pattern.get(index + 2).is_some_and(|unit| !is(*unit, b']'))
+        {
+            if pattern[index] <= target && target <= pattern[index + 2] {
+                matched = true;
+            }
+            index += 3;
+        } else {
+            if pattern[index] == target {
+                matched = true;
+            }
+            index += 1;
+        }
+        first = false;
+    }
+    if index >= pattern.len() {
+        return false;
+    }
+    matched != negated && glob(&pattern[index + 1..], &text[1..])
 }
 
 #[cfg(test)]

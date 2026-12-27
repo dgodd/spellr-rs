@@ -11,6 +11,9 @@
   count; a one-file run takes about half the time
 - Hash the wordlist and key-classifier caches with an in-crate FxHash instead
   of SipHash
+- Compile file patterns to literal, suffix or general globs, match ASCII
+  paths by byte, walk ancestor paths without allocating, and take a checked
+  file's shebang line from the contents already read instead of reopening it
 - Pass reporters as `&mut dyn Reporter` instead of `&mut Box<dyn Reporter>`
 - Replace the `i32` from `PatternSet::decision` with `last_match`, an
   `Option<bool>` for the polarity of the last matching rule

@@ -94,9 +94,7 @@ impl Language {
         if self.shebang_matcher.is_empty() {
             return false;
         }
-        let first_line = file.first_line();
-        self.shebang_matcher
-            .allows(path, false, first_line.as_deref())
+        self.shebang_matcher.allows(path, false, file.first_line())
     }
 }
 
