@@ -21,6 +21,8 @@
 - Remember the key-character run around the tokenizer's position, so each
   word of a long identifier does not scan to the end of it again, and skip
   the key heuristic's chunk test for runs without a digit
+- Refresh the README benchmarks: 25-41% faster than 0.20.3 on the Ruby
+  repository and the synthetic corpora
 - Pass reporters as `&mut dyn Reporter` instead of `&mut Box<dyn Reporter>`
 - Replace the `i32` from `PatternSet::decision` with `last_match`, an
   `Option<bool>` for the polarity of the last matching rule

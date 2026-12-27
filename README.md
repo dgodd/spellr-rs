@@ -70,23 +70,25 @@ the cost of a slightly larger binary (~4.0 MB).
 ## Benchmarks
 
 Checking with `--quiet`, warm page cache, on a macOS arm64 machine; the
-minimum of 11 runs, in milliseconds (lower is better). `rust` is
+minimum of 21 runs, in milliseconds (lower is better). `rust` is
 `cargo build --release`, `iyi` is the release `spellr-bin`, and `ruby` is
 `ruby exe/spellr` from the original tree (Ruby 4.0.9).
 
 | Corpus | Mode | Rust | iyi | Ruby |
 |---|---|---:|---:|---:|
-| Ruby repo, 94 files | serial | **17.4** | 42.8 | 197.4 |
-| Ruby repo, 94 files | parallel | **12.1** | 39.5 | 224.2 |
-| 300 synthetic files | serial | **23.8** | 50.0 | 169.1 |
-| 300 synthetic files | parallel | **14.2** | 41.1 | 221.3 |
-| 1,200 synthetic files | serial | **74.2** | 122.1 | 357.0 |
-| 1,200 synthetic files | parallel | **35.0** | 71.6 | 290.5 |
+| Ruby repo, 94 files | serial | **11.6** | 43.4 | 197.4 |
+| Ruby repo, 94 files | parallel | **7.2** | 39.7 | 224.2 |
+| 300 synthetic files | serial | **14.1** | 50.8 | 169.1 |
+| 300 synthetic files | parallel | **8.9** | 41.3 | 221.3 |
+| 1,200 synthetic files | serial | **45.6** | 121.0 | 357.0 |
+| 1,200 synthetic files | parallel | **26.3** | 89.4 | 290.5 |
 
-The Rust build is roughly 1.6-3x faster than the iyi build and 5-18x faster
-than the Ruby original on these corpora. Borrowing the embedded wordlists,
-returning byte ranges from the tokenizer and borrowing file contents account
-for most of the iyi gap.
+The Rust build is roughly 2.7-5.5x faster than the iyi build on these
+corpora. The Ruby figures are from the 0.20.3 measurements, where Rust was
+17.4, 12.1, 23.8, 14.2, 74.2 and 35.0 ms on the same rows. Borrowing the
+embedded wordlists and searching them in place, returning byte ranges from
+the tokenizer, borrowing file contents and tokens, and compiling file
+patterns account for most of the iyi gap.
 
 Reproduce with the included harness (release builds required). `--synth`
 generates the 300- and 1,200-file trees in a temporary directory:
