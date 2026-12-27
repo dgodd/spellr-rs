@@ -5,7 +5,7 @@ use crate::config::Config;
 use crate::key_tuner::NaiveBayes;
 use crate::normalize::spellr_normalize_cow;
 use crate::term::{scan_bytes, scan_chars};
-use crate::url::{self, Url};
+use crate::url::{self, UrlFinder};
 use crate::wordlist::Wordlist;
 use std::cell::Cell;
 use std::ops::Range;
@@ -29,6 +29,7 @@ pub struct LineTokenizer<'a> {
     config: &'a Config,
     bayes: &'a NaiveBayes,
     skip_key: bool,
+    urls: UrlFinder<'a>,
 }
 
 impl<'a> LineTokenizer<'a> {
@@ -72,6 +73,7 @@ impl<'a> LineTokenizer<'a> {
             config,
             bayes,
             skip_key,
+            urls: UrlFinder::new(bytes),
         }
     }
 
@@ -179,7 +181,7 @@ impl<'a> LineTokenizer<'a> {
         if (first == b'#' || first == b'0') && self.skip_hex() {
             return true;
         }
-        if let Some(end) = Url::new(self.bytes).end_at(self.byte_pos) {
+        if let Some(end) = self.urls.end_at(self.byte_pos) {
             self.byte_pos = end;
             return true;
         }
