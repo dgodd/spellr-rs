@@ -89,9 +89,12 @@ impl PatternSet {
         });
     }
 
-    pub fn decision(&self, path: &str, directory: bool, first_line: Option<&str>) -> i32 {
+    /// Whether the last rule matching `path` (or one of its ancestors) is
+    /// positive, or `None` when no rule matches: later rules override
+    /// earlier ones, as in a gitignore file.
+    fn last_match(&self, path: &str, directory: bool, first_line: Option<&str>) -> Option<bool> {
         let candidates = ancestors_of(path, directory);
-        let mut result = 0;
+        let mut result = None;
         for rule in &self.rules {
             for &(candidate, is_directory) in &candidates {
                 let candidate = if rule.base.is_empty() {
@@ -106,9 +109,9 @@ impl PatternSet {
                     }
                 };
                 let matched = if let Some(shebang) = &rule.shebang {
-                    first_line
-                        .map(|line| line.starts_with("#!") && line.contains(shebang.as_str()))
-                        .unwrap_or(false)
+                    first_line.is_some_and(|line| {
+                        line.starts_with("#!") && line.contains(shebang.as_str())
+                    })
                 } else if rule.directory_only && !is_directory {
                     false
                 } else if rule.anchored || rule.pattern.contains('/') {
@@ -118,7 +121,7 @@ impl PatternSet {
                     glob_match_chars(&rule.pattern_chars, base)
                 };
                 if matched {
-                    result = if rule.positive { 1 } else { -1 };
+                    result = Some(rule.positive);
                 }
             }
         }
@@ -126,11 +129,11 @@ impl PatternSet {
     }
 
     pub fn allows(&self, path: &str, directory: bool, first_line: Option<&str>) -> bool {
-        self.rules.is_empty() || self.decision(path, directory, first_line) == 1
+        self.rules.is_empty() || self.last_match(path, directory, first_line) == Some(true)
     }
 
     pub fn ignores(&self, path: &str, directory: bool, first_line: Option<&str>) -> bool {
-        self.decision(path, directory, first_line) == 1
+        self.last_match(path, directory, first_line) == Some(true)
     }
 }
 

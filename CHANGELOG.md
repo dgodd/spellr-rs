@@ -7,6 +7,8 @@
 - Skip a lone `a` or `ab` before a non-letter as a sequential-letters run,
   as Ruby does, so `a'la` is no longer reported
 - Pass reporters as `&mut dyn Reporter` instead of `&mut Box<dyn Reporter>`
+- Replace the `i32` from `PatternSet::decision` with `last_match`, an
+  `Option<bool>` for the polarity of the last matching rule
 
 # v0.20.3
 
