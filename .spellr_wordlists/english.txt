@@ -117,6 +117,7 @@ qux
 qwzxqwzx
 readme
 recognise
+rposition
 rsplit
 rustfmt
 rustup

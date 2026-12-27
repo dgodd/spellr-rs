@@ -1,5 +1,5 @@
 // A sorted list of words, read from bundled data or the project, with a
-// binary-search membership test.
+// binary-search membership test over the raw bytes.
 
 use crate::normalize::spellr_normalize;
 use crate::paths::Library;
@@ -8,86 +8,58 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
+/// A sorted, newline-separated wordlist searched in place: no index is built,
+/// so loading the 2.6 MB english list costs nothing until a word is looked up.
 pub struct Flat {
-    text: Cow<'static, str>,
-    offsets: Vec<usize>,
+    bytes: Cow<'static, [u8]>,
     words: OnceLock<Vec<String>>,
 }
 
 impl Flat {
     fn from_bytes(bytes: Cow<'static, [u8]>) -> Flat {
-        let text = match bytes {
-            Cow::Borrowed(slice) => match std::str::from_utf8(slice) {
-                Ok(text) => Cow::Borrowed(text),
-                Err(_) => Cow::Owned(String::from_utf8_lossy(slice).into_owned()),
-            },
-            Cow::Owned(vector) => match String::from_utf8(vector) {
-                Ok(text) => Cow::Owned(text),
-                Err(error) => Cow::Owned(String::from_utf8_lossy(error.as_bytes()).into_owned()),
-            },
-        };
-        Flat::new(text)
-    }
-
-    fn new(text: Cow<'static, str>) -> Flat {
-        let mut offsets = Vec::new();
-        if !text.is_empty() {
-            offsets.push(0);
-            let bytes = text.as_bytes();
-            for index in 0..bytes.len() {
-                if bytes[index] == b'\n' && index + 1 < bytes.len() {
-                    offsets.push(index + 1);
-                }
-            }
-        }
         Flat {
-            text,
-            offsets,
+            bytes,
             words: OnceLock::new(),
         }
     }
 
-    pub fn size(&self) -> usize {
-        self.offsets.len()
+    fn lines(&self) -> impl Iterator<Item = &[u8]> {
+        self.bytes
+            .split(|byte| *byte == b'\n')
+            .map(trim_cr)
+            .filter(|line| !line.is_empty())
     }
 
-    fn line(&self, index: usize) -> (usize, usize) {
-        let start = self.offsets[index];
-        let mut stop = if index + 1 < self.offsets.len() {
-            self.offsets[index + 1] - 1
-        } else {
-            self.text.len()
-        };
-        while stop > start && self.text.as_bytes()[stop - 1] == b'\n' {
-            stop -= 1;
-        }
-        while stop > start && self.text.as_bytes()[stop - 1] == b'\r' {
-            stop -= 1;
-        }
-        (start, stop)
+    pub fn byte_len(&self) -> usize {
+        self.bytes.len()
     }
 
+    /// Binary search over byte offsets: probe the middle byte, widen to the
+    /// line holding it, and keep `low` and `high` on line boundaries.
     pub fn includes(&self, term: &str) -> bool {
-        if self.offsets.is_empty() {
-            return false;
-        }
+        let bytes = &*self.bytes;
         let needle = term.as_bytes();
-        let mut low = 0usize;
-        let mut high = self.offsets.len() - 1;
-        while low <= high {
-            let middle = (low + high) / 2;
-            let (start, stop) = self.line(middle);
-            let candidate = self.text.as_bytes();
-            let slice = &candidate[start..stop];
-            match slice.cmp(needle) {
+        let (mut low, mut high) = (0, bytes.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let start = bytes[low..middle]
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(low, |at| low + at + 1);
+            let stop = bytes[start..high]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(high, |at| start + at);
+            let line = trim_cr(&bytes[start..stop]);
+            let ordering = if line.is_empty() {
+                std::cmp::Ordering::Less
+            } else {
+                line.cmp(needle)
+            };
+            match ordering {
                 std::cmp::Ordering::Equal => return true,
-                std::cmp::Ordering::Less => low = middle + 1,
-                std::cmp::Ordering::Greater => {
-                    if middle == 0 {
-                        return false;
-                    }
-                    high = middle - 1;
-                }
+                std::cmp::Ordering::Less => low = stop + 1,
+                std::cmp::Ordering::Greater => high = start,
             }
         }
         false
@@ -95,14 +67,19 @@ impl Flat {
 
     pub fn words(&self) -> &[String] {
         self.words.get_or_init(|| {
-            let mut result = Vec::with_capacity(self.offsets.len());
-            for index in 0..self.offsets.len() {
-                let (start, stop) = self.line(index);
-                result.push(self.text[start..stop].to_string());
-            }
-            result
+            self.lines()
+                .map(|line| String::from_utf8_lossy(line).into_owned())
+                .collect()
         })
     }
+}
+
+fn trim_cr(line: &[u8]) -> &[u8] {
+    let mut stop = line.len();
+    while stop > 0 && line[stop - 1] == b'\r' {
+        stop -= 1;
+    }
+    &line[..stop]
 }
 
 enum Source {
@@ -175,8 +152,8 @@ impl Wordlist {
         }
     }
 
-    pub fn size(&self) -> usize {
-        self.flat().map(|flat| flat.size()).unwrap_or(0)
+    pub fn byte_len(&self) -> usize {
+        self.flat().map(|flat| flat.byte_len()).unwrap_or(0)
     }
 
     pub fn includes_normalized(&self, term: &str) -> bool {
@@ -219,7 +196,7 @@ impl Wordlist {
         std::fs::write(path, &text)?;
         if let Cache::Project(lock) = &self.cache {
             if let Ok(mut write) = lock.write() {
-                *write = Some(Arc::new(Flat::new(Cow::Owned(text))));
+                *write = Some(Arc::new(Flat::from_bytes(Cow::Owned(text.into_bytes()))));
             }
         }
         Ok(())
@@ -236,7 +213,7 @@ mod tests {
         let path = temp_dir("wordlist-missing").join("wordlist");
         let wordlist = Wordlist::project(path, "test".to_string());
         assert!(!wordlist.includes_normalized("bar"));
-        assert_eq!(wordlist.size(), 0);
+        assert_eq!(wordlist.byte_len(), 0);
     }
 
     #[test]
@@ -274,12 +251,12 @@ mod tests {
         assert!(crlf.includes("bar"));
         assert!(crlf.includes("foo"));
         assert!(!crlf.includes("baz"));
-        assert_eq!(crlf.size(), 2);
+        assert_eq!(crlf.words(), ["bar", "foo"]);
 
         let no_newline = Flat::from_bytes(Cow::Owned(b"bar\nfoo".to_vec()));
         assert!(no_newline.includes("bar"));
         assert!(no_newline.includes("foo"));
-        assert_eq!(no_newline.size(), 2);
+        assert_eq!(no_newline.words(), ["bar", "foo"]);
     }
 
     #[test]
@@ -290,5 +267,60 @@ mod tests {
         assert!(flat.includes("foo"));
         assert!(flat.includes("zoo"));
         assert!(!flat.includes("qux"));
+    }
+
+    #[test]
+    fn flat_membership_finds_every_word_and_nothing_between() {
+        let words: Vec<String> = (0..500).map(|index| format!("w{:04}", index * 2)).collect();
+        for text in [
+            words.join("\n"),
+            words.join("\n") + "\n",
+            words.join("\r\n") + "\r\n",
+        ] {
+            let flat = Flat::from_bytes(Cow::Owned(text.into_bytes()));
+            for index in 0..1000 {
+                let term = format!("w{index:04}");
+                assert_eq!(flat.includes(&term), index % 2 == 0, "{term}");
+            }
+            for absent in ["", "a", "w", "w00000", "w0998x", "x", "\u{e9}"] {
+                assert!(!flat.includes(absent), "{absent:?}");
+            }
+            assert_eq!(flat.words().len(), 500);
+        }
+    }
+
+    #[test]
+    fn flat_membership_handles_blank_and_single_lines() {
+        let leading_blank = Flat::from_bytes(Cow::Owned(b"\n\nbar\nfoo\n".to_vec()));
+        assert!(leading_blank.includes("bar"));
+        assert!(leading_blank.includes("foo"));
+        assert!(!leading_blank.includes(""));
+        assert_eq!(leading_blank.words(), ["bar", "foo"]);
+
+        let single = Flat::from_bytes(Cow::Owned(b"word".to_vec()));
+        assert!(single.includes("word"));
+        assert!(!single.includes("wo"));
+        assert!(!single.includes("words"));
+
+        let empty = Flat::from_bytes(Cow::Owned(Vec::new()));
+        assert!(!empty.includes("anything"));
+        assert!(empty.words().is_empty());
+    }
+
+    #[test]
+    fn the_embedded_english_list_is_searchable() {
+        let library = Library::Embedded;
+        let wordlist = Wordlist::bundled(&library, library.wordlist("english"));
+        let flat = wordlist.flat().expect("the english wordlist is embedded");
+        let words = flat.words();
+        assert!(words.len() > 200_000);
+        for word in words
+            .iter()
+            .step_by(997)
+            .chain([&words[0], &words[words.len() - 1]])
+        {
+            assert!(flat.includes(word), "{word}");
+        }
+        assert!(!flat.includes("zzzzzzzzzzzz"));
     }
 }

@@ -109,6 +109,10 @@ these properties when changing them:
   allocating a `String` per candidate word.
 - `paths::Library::read` returns a `Cow`, so embedded data is borrowed, not
   copied. The large english wordlist is loaded on every run.
+- `wordlist::Flat` binary-searches the raw bytes in place; do not build a
+  line index, count lines or validate UTF-8 on load. Indexing the 2.6 MB
+  english list used to be most of a small run's time. `words()` decodes
+  lazily, for suggestions only.
 - `check` borrows each file's contents and only re-reads on a restart.
 - Wordlists are `Arc<Wordlist>` and cache membership per normalised term;
   removing the cache makes repeated text several times slower.

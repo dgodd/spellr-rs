@@ -6,6 +6,9 @@
   rules apart from the configured `excludes` so a `!` line cannot undo one
 - Skip a lone `a` or `ab` before a non-letter as a sequential-letters run,
   as Ruby does, so `a'la` is no longer reported
+- Search wordlists in place by byte offset instead of building a line index
+  on load, and order a file's wordlists by byte length rather than line
+  count; a one-file run takes about half the time
 - Pass reporters as `&mut dyn Reporter` instead of `&mut Box<dyn Reporter>`
 - Replace the `i32` from `PatternSet::decision` with `last_match`, an
   `Option<bool>` for the polarity of the last matching rule
