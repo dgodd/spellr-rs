@@ -18,7 +18,7 @@ const MIN_PARALLEL_FILES: usize = 64;
 pub fn run(
     files: &Arc<Vec<Arc<File>>>,
     config: &Arc<Config>,
-    reporter: &mut Box<dyn Reporter>,
+    reporter: &mut dyn Reporter,
     kind: ReporterKind,
 ) {
     let bayes = Arc::new(NaiveBayes::load(
@@ -51,7 +51,7 @@ fn run_parallel(
     files: &Arc<Vec<Arc<File>>>,
     config: &Arc<Config>,
     bayes: &Arc<NaiveBayes>,
-    reporter: &mut Box<dyn Reporter>,
+    reporter: &mut dyn Reporter,
     kind: ReporterKind,
     workers: usize,
 ) {
@@ -73,7 +73,7 @@ fn run_parallel(
                     break;
                 }
                 let mut worker_reporter = build(kind, config.clone());
-                check_one(&files[index], &config, &bayes, &mut worker_reporter);
+                check_one(&files[index], &config, &bayes, worker_reporter.as_mut());
                 reports.push((index, worker_reporter.export()));
             }
             let _ = sender.send(reports);
@@ -95,12 +95,7 @@ fn run_parallel(
     }
 }
 
-fn check_one(
-    file: &Arc<File>,
-    config: &Config,
-    bayes: &NaiveBayes,
-    reporter: &mut Box<dyn Reporter>,
-) {
+fn check_one(file: &Arc<File>, config: &Config, bayes: &NaiveBayes, reporter: &mut dyn Reporter) {
     match file_content(file) {
         None => {
             let message = format!("Skipped unreadable file: {}", aqua(file.relative_path()));
@@ -118,7 +113,7 @@ fn check_file_with(
     content: &str,
     config: &Config,
     bayes: &NaiveBayes,
-    reporter: &mut Box<dyn Reporter>,
+    reporter: &mut dyn Reporter,
 ) {
     let mut start: Option<Restart> = None;
     loop {
@@ -136,7 +131,7 @@ fn tokenize_with(
     content: &str,
     config: &Config,
     bayes: &NaiveBayes,
-    reporter: &mut Box<dyn Reporter>,
+    reporter: &mut dyn Reporter,
 ) -> Option<Restart> {
     let wordlists = config.wordlists_for(file);
     reporter.begin_file(&wordlists);

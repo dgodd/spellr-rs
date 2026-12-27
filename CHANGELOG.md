@@ -6,6 +6,7 @@
   rules apart from the configured `excludes` so a `!` line cannot undo one
 - Skip a lone `a` or `ab` before a non-letter as a sequential-letters run,
   as Ruby does, so `a'la` is no longer reported
+- Pass reporters as `&mut dyn Reporter` instead of `&mut Box<dyn Reporter>`
 
 # v0.20.3
 

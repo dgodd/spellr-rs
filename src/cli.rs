@@ -108,7 +108,7 @@ pub fn run(argv: &[String], pwd: PathBuf) -> i32 {
     }
 
     let mut reporter = build(options.reporter_kind, config.clone());
-    check::run(&files, &config, &mut reporter, options.reporter_kind);
+    check::run(&files, &config, reporter.as_mut(), options.reporter_kind);
     reporter.flush();
     reporter.data_mut().exit_code
 }
