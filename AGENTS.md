@@ -117,6 +117,9 @@ these properties when changing them:
   compiles plain names and `*.ext` to `==` and `ends_with`, and matches
   ASCII paths by byte; `check_one` hands the contents it read to
   `File::remember_first_line` so shebang rules do not reopen the file.
+- `Token<'a>` borrows its text and line from the contents being checked, and
+  `Reporter::call` returns `Option<Restart>`; a reporter copies only what it
+  keeps, so `--quiet` allocates nothing per unknown word.
 - `check` borrows each file's contents and only re-reads on a restart.
 - Wordlists are `Arc<Wordlist>` and cache membership per normalised term;
   removing the cache makes repeated text several times slower.

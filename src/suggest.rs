@@ -269,10 +269,10 @@ mod tests {
         })
     }
 
-    fn token_in(file: Arc<File>, text: &str) -> Token {
+    fn token_in(file: Arc<File>, text: &str) -> Token<'_> {
         Token {
-            text: text.to_string(),
-            line_text: text.to_string(),
+            text,
+            line_text: text,
             line_number: 1,
             char_offset: 0,
             byte_offset: 0,
@@ -281,7 +281,7 @@ mod tests {
         }
     }
 
-    fn dummy_token(text: &str) -> Token {
+    fn dummy_token(text: &str) -> Token<'_> {
         token_in(
             Arc::new(File::new(PathBuf::from("check.txt"), PathBuf::from("."))),
             text,

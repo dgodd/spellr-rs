@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::suggest::suggestions;
-use crate::token::Token;
+use crate::token::{Restart, Token};
 use crate::wordlist::Wordlist;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::io::Write;
@@ -133,7 +133,7 @@ fn take_string(bytes: &mut Vec<u8>) -> String {
 }
 
 pub trait Reporter {
-    fn call(&mut self, token: &Token) -> Option<Token>;
+    fn call(&mut self, token: &Token) -> Option<Restart>;
     /// Called once per file before its tokens are checked, so reporters that
     /// need the file's wordlists do not recompute them for every token.
     fn begin_file(&mut self, _wordlists: &[Arc<Wordlist>]) {}
@@ -192,7 +192,7 @@ impl NormalReporter {
 }
 
 impl Reporter for NormalReporter {
-    fn call(&mut self, token: &Token) -> Option<Token> {
+    fn call(&mut self, token: &Token) -> Option<Restart> {
         let line = format!(
             "{} {}",
             aqua(&token.location_text()),
@@ -268,7 +268,7 @@ impl WordlistReporter {
 }
 
 impl Reporter for WordlistReporter {
-    fn call(&mut self, token: &Token) -> Option<Token> {
+    fn call(&mut self, token: &Token) -> Option<Restart> {
         self.data.words.insert(token.normalized());
         None
     }
@@ -323,7 +323,7 @@ impl QuietReporter {
 }
 
 impl Reporter for QuietReporter {
-    fn call(&mut self, _token: &Token) -> Option<Token> {
+    fn call(&mut self, _token: &Token) -> Option<Restart> {
         None
     }
 
@@ -364,7 +364,7 @@ impl AutocorrectReporter {
 }
 
 impl Reporter for AutocorrectReporter {
-    fn call(&mut self, token: &Token) -> Option<Token> {
+    fn call(&mut self, token: &Token) -> Option<Restart> {
         let line = format!(
             "{} {}",
             aqua(&token.location_text()),
@@ -378,9 +378,9 @@ impl Reporter for AutocorrectReporter {
         };
         token.replace(&replacement);
         self.data.counts.total_fixed += 1;
-        let line = format!("Replaced {} with {}", red(&token.text), green(&replacement));
+        let line = format!("Replaced {} with {}", red(token.text), green(&replacement));
         self.data.puts(&line);
-        Some(token.clone())
+        Some(token.restart())
     }
 
     fn begin_file(&mut self, wordlists: &[Arc<Wordlist>]) {
@@ -475,7 +475,7 @@ impl InteractiveReporter {
         parts.join(", ")
     }
 
-    fn prompt(&mut self, token: &Token, suggested: &[String]) -> Option<Token> {
+    fn prompt(&mut self, token: &Token, suggested: &[String]) -> Option<Restart> {
         loop {
             self.data
                 .print("[a]dd, [r]eplace, [s]kip, [h]elp, [^C] to exit: ");
@@ -487,18 +487,18 @@ impl InteractiveReporter {
             if let Some(number) = as_suggestion(choice, suggested) {
                 let replacement = suggested[number - 1].clone();
                 self.replace_token(token, &replacement, false);
-                return Some(token.clone());
+                return Some(token.restart());
             }
             match choice {
                 "a" | "A" => {
                     if self.add_to_wordlist(token) {
-                        return Some(token.clone());
+                        return Some(token.restart());
                     }
                     return None;
                 }
                 "s" => return self.skip(token),
                 "S" => {
-                    self.global_skips.insert(token.text.clone());
+                    self.global_skips.insert(token.text.to_string());
                     return self.skip(token);
                 }
                 "r" | "R" => {
@@ -512,14 +512,14 @@ impl InteractiveReporter {
         }
     }
 
-    fn prompt_replacement(&mut self, token: &Token, global: bool) -> Option<Token> {
+    fn prompt_replacement(&mut self, token: &Token, global: bool) -> Option<Restart> {
         self.data.puts("");
         self.data.puts(&format!("  {}", lighten("[^C] to go back")));
         loop {
             self.data.print(&format!(
                 "  Replace {}{} with: ",
                 if global { "all " } else { "" },
-                red(&token.text)
+                red(token.text)
             ));
             let Some(answer) = self.read_answer() else {
                 self.stopped = true;
@@ -532,10 +532,10 @@ impl InteractiveReporter {
             }
             if global {
                 self.global_replacements
-                    .insert(token.text.clone(), replacement.to_string());
+                    .insert(token.text.to_string(), replacement.to_string());
             }
             self.replace_token(token, replacement, global);
-            return Some(token.clone());
+            return Some(token.restart());
         }
     }
 
@@ -545,14 +545,14 @@ impl InteractiveReporter {
         self.data.puts(&format!(
             "Replaced {}{} with {}",
             if global { "all " } else { "" },
-            red(&token.text),
+            red(token.text),
             green(replacement)
         ));
     }
 
-    fn skip(&mut self, token: &Token) -> Option<Token> {
+    fn skip(&mut self, token: &Token) -> Option<Restart> {
         self.data.counts.total_skipped += 1;
-        self.data.puts(&format!("Skipped {}", red(&token.text)));
+        self.data.puts(&format!("Skipped {}", red(token.text)));
         None
     }
 
@@ -572,7 +572,7 @@ impl InteractiveReporter {
             .collect();
         if addable.is_empty() {
             self.data
-                .puts(&format!("No wordlist can take {}", red(&token.text)));
+                .puts(&format!("No wordlist can take {}", red(token.text)));
             return false;
         }
         let mut chosen = 0usize;
@@ -582,7 +582,7 @@ impl InteractiveReporter {
             }
             self.data.puts(&format!("  [^{}] to go back", bold("C")));
             self.data
-                .print(&format!("  Add {} to which wordlist? ", red(&token.text)));
+                .print(&format!("  Add {} to which wordlist? ", red(token.text)));
             let Some(answer) = self.read_answer() else {
                 return false;
             };
@@ -593,17 +593,13 @@ impl InteractiveReporter {
             chosen = found;
         }
         let (_, name, wordlist) = &addable[chosen];
-        if let Err(error) = wordlist.add_word(&token.text) {
+        if let Err(error) = wordlist.add_word(token.text) {
             self.data
                 .warn(&format!("Could not write the wordlist: {error}"));
             return false;
         }
         self.data.counts.total_added += 1;
-        let line = format!(
-            "\nAdded {} to the {} wordlist",
-            red(&token.text),
-            bold(name)
-        );
+        let line = format!("\nAdded {} to the {} wordlist", red(token.text), bold(name));
         self.data.puts(&line);
         true
     }
@@ -632,24 +628,24 @@ impl InteractiveReporter {
 }
 
 impl Reporter for InteractiveReporter {
-    fn call(&mut self, token: &Token) -> Option<Token> {
+    fn call(&mut self, token: &Token) -> Option<Restart> {
         if self.stopped {
             return None;
         }
-        if let Some(replacement) = self.global_replacements.get(&token.text).cloned() {
+        if let Some(replacement) = self.global_replacements.get(token.text).cloned() {
             token.replace(&replacement);
             self.data.counts.total_fixed += 1;
             let line = format!(
                 "Automatically replaced {} with {}",
-                red(&token.text),
+                red(token.text),
                 green(&replacement)
             );
             self.data.puts(&line);
-            return Some(token.clone());
+            return Some(token.restart());
         }
-        if self.global_skips.contains(&token.text) {
+        if self.global_skips.contains(token.text) {
             self.data
-                .puts(&format!("Automatically skipped {}", red(&token.text)));
+                .puts(&format!("Automatically skipped {}", red(token.text)));
             self.data.counts.total_skipped += 1;
             return None;
         }
@@ -844,10 +840,11 @@ mod tests {
         (dir.clone(), Arc::new(crate::file::File::new(path, dir)))
     }
 
-    fn interactive_token(file: &Arc<crate::file::File>, text: &str) -> Token {
+    /// A token for the whole of `line`, which ends in a newline.
+    fn interactive_token<'a>(file: &Arc<crate::file::File>, line: &'a str) -> Token<'a> {
         Token {
-            text: text.to_string(),
-            line_text: format!("{text}\n"),
+            text: line.trim_end_matches('\n'),
+            line_text: line,
             line_number: 1,
             char_offset: 0,
             byte_offset: 0,
@@ -874,7 +871,7 @@ mod tests {
     fn interactive_skip_leaves_the_file_alone() {
         let (dir, file) = interactive_setup("interactive-skip", "wrod\n");
         let mut reporter = interactive_reporter(&dir, &file, &["s"]);
-        assert!(reporter.call(&interactive_token(&file, "wrod")).is_none());
+        assert!(reporter.call(&interactive_token(&file, "wrod\n")).is_none());
         assert_eq!(reporter.data.counts.total_skipped, 1);
         assert_eq!(
             std::fs::read_to_string(dir.join("typo.txt")).unwrap(),
@@ -887,7 +884,7 @@ mod tests {
     fn interactive_add_writes_the_project_wordlist() {
         let (dir, file) = interactive_setup("interactive-add", "wrod\n");
         let mut reporter = interactive_reporter(&dir, &file, &["a"]);
-        assert!(reporter.call(&interactive_token(&file, "wrod")).is_some());
+        assert!(reporter.call(&interactive_token(&file, "wrod\n")).is_some());
         assert_eq!(reporter.data.counts.total_added, 1);
         let wordlist = std::fs::read_to_string(dir.join(".spellr_wordlists/english.txt")).unwrap();
         assert!(wordlist.contains("wrod"));
@@ -897,7 +894,7 @@ mod tests {
     fn interactive_replaces_with_a_suggestion() {
         let (dir, file) = interactive_setup("interactive-suggestion", "wrod\n");
         let mut reporter = interactive_reporter(&dir, &file, &["1"]);
-        assert!(reporter.call(&interactive_token(&file, "wrod")).is_some());
+        assert!(reporter.call(&interactive_token(&file, "wrod\n")).is_some());
         assert_eq!(reporter.data.counts.total_fixed, 1);
         assert_eq!(
             std::fs::read_to_string(dir.join("typo.txt")).unwrap(),
@@ -909,7 +906,7 @@ mod tests {
     fn interactive_replaces_with_a_typed_word() {
         let (dir, file) = interactive_setup("interactive-replace", "wrod\n");
         let mut reporter = interactive_reporter(&dir, &file, &["r", "words"]);
-        assert!(reporter.call(&interactive_token(&file, "wrod")).is_some());
+        assert!(reporter.call(&interactive_token(&file, "wrod\n")).is_some());
         assert_eq!(reporter.data.counts.total_fixed, 1);
         assert_eq!(
             std::fs::read_to_string(dir.join("typo.txt")).unwrap(),
@@ -921,7 +918,7 @@ mod tests {
     fn interactive_help_then_skip() {
         let (dir, file) = interactive_setup("interactive-help", "wrod\n");
         let mut reporter = interactive_reporter(&dir, &file, &["h", "s"]);
-        assert!(reporter.call(&interactive_token(&file, "wrod")).is_none());
+        assert!(reporter.call(&interactive_token(&file, "wrod\n")).is_none());
         assert_eq!(reporter.data.counts.total_skipped, 1);
         assert!(
             String::from_utf8_lossy(&reporter.data.stdout).contains("Add the word to a word list")
@@ -932,7 +929,7 @@ mod tests {
     fn interactive_global_skip_is_remembered() {
         let (dir, file) = interactive_setup("interactive-global-skip", "wrod\n");
         let mut reporter = interactive_reporter(&dir, &file, &["S"]);
-        let token = interactive_token(&file, "wrod");
+        let token = interactive_token(&file, "wrod\n");
         assert!(reporter.call(&token).is_none());
         assert_eq!(reporter.data.counts.total_skipped, 1);
         assert!(reporter.call(&token).is_none());
@@ -944,7 +941,7 @@ mod tests {
     fn interactive_eof_stops() {
         let (dir, file) = interactive_setup("interactive-eof", "wrod\n");
         let mut reporter = interactive_reporter(&dir, &file, &[]);
-        let token = interactive_token(&file, "wrod");
+        let token = interactive_token(&file, "wrod\n");
         assert!(reporter.call(&token).is_none());
         assert!(reporter.stopped);
         assert!(reporter.call(&token).is_none());

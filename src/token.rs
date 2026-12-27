@@ -8,10 +8,12 @@ use std::sync::Arc;
 const HIGHLIGHT_RED: &str = "\x1b[1;31m";
 const RESET: &str = "\x1b[0m";
 
+/// Borrows its text and line from the file contents being checked, so an
+/// unknown word costs no allocation unless a reporter keeps something.
 #[derive(Clone, Debug)]
-pub struct Token {
-    pub text: String,
-    pub line_text: String,
+pub struct Token<'a> {
+    pub text: &'a str,
+    pub line_text: &'a str,
     pub line_number: usize,
     pub char_offset: usize,
     pub byte_offset: usize,
@@ -32,9 +34,9 @@ pub enum CaseMethod {
     Itself,
 }
 
-impl Token {
+impl Token<'_> {
     pub fn normalized(&self) -> String {
-        spellr_normalize(&self.text)
+        spellr_normalize(self.text)
     }
 
     pub fn location_text(&self) -> String {
@@ -51,7 +53,7 @@ impl Token {
         let len = self.text.len();
         let end = start + len;
         let before = self.line_text.get(..start).unwrap_or("");
-        let picked = self.line_text.get(start..end).unwrap_or(&self.text);
+        let picked = self.line_text.get(start..end).unwrap_or(self.text);
         let after = self.line_text.get(end..).unwrap_or("");
         format!("{before}{HIGHLIGHT_RED}{picked}{RESET}{after}")
     }
@@ -107,10 +109,10 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn token(text: &str) -> Token {
+    fn token(text: &str) -> Token<'_> {
         Token {
-            text: text.to_string(),
-            line_text: text.to_string(),
+            text,
+            line_text: text,
             line_number: 1,
             char_offset: 0,
             byte_offset: 0,

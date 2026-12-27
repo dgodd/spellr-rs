@@ -174,8 +174,8 @@ fn tokenize_with(
                     .map(|prefix| prefix.chars().count())
                     .unwrap_or(0);
                 let token = Token {
-                    text: term.to_string(),
-                    line_text: line_text.to_string(),
+                    text: term,
+                    line_text,
                     line_number,
                     char_offset: char_start,
                     byte_offset: byte_start,
@@ -183,7 +183,7 @@ fn tokenize_with(
                     file: file.clone(),
                 };
                 match reporter.call(&token) {
-                    Some(restart_token) => return Some(restart_token.restart()),
+                    Some(restart) => return Some(restart),
                     None => reporter.data_mut().exit_code = 1,
                 }
             }

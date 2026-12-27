@@ -879,7 +879,7 @@ mod tests {
         Arc::new(File::new(PathBuf::from("check.txt"), PathBuf::from(".")))
     }
 
-    fn tokens_with(text: &str, config: &Config, file: Arc<File>) -> Vec<Token> {
+    fn tokens_with<'a>(text: &'a str, config: &Config, file: Arc<File>) -> Vec<Token<'a>> {
         let bayes = NaiveBayes::load(&Library::from_env(), config.key_heuristic_weight);
         let disabled = Cell::new(false);
         let mut tokens = Vec::new();
@@ -903,8 +903,8 @@ mod tests {
                     let byte_start = range.start;
                     let char_start = line_text[..byte_start].chars().count();
                     tokens.push(Token {
-                        text: line_text[range].to_string(),
-                        line_text: line_text.to_string(),
+                        text: &line_text[range],
+                        line_text,
                         line_number,
                         char_offset: char_start,
                         byte_offset: byte_start,
@@ -919,18 +919,21 @@ mod tests {
         tokens
     }
 
-    fn tokens(text: &str) -> Vec<Token> {
+    fn tokens(text: &str) -> Vec<Token<'_>> {
         tokens_with(text, &empty_config(), dummy_file())
     }
 
     fn terms(text: &str) -> Vec<String> {
-        tokens(text).into_iter().map(|token| token.text).collect()
+        tokens(text)
+            .into_iter()
+            .map(|token| token.text.to_string())
+            .collect()
     }
 
     fn terms_with_config(text: &str, config: &Config) -> Vec<String> {
         tokens_with(text, config, dummy_file())
             .into_iter()
-            .map(|token| token.text)
+            .map(|token| token.text.to_string())
             .collect()
     }
 
