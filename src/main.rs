@@ -4,6 +4,7 @@ mod config;
 mod embedded;
 mod file;
 mod file_list;
+mod fx_hash;
 mod gitignore;
 mod key_tuner;
 mod normalize;

@@ -2,6 +2,7 @@
 // like a key rather than a word, with the feature extraction the training
 // data was built from.
 
+use crate::fx_hash::FxHashMap;
 use crate::paths::Library;
 use crate::yaml::{self, Yaml};
 use std::collections::HashMap;
@@ -27,7 +28,7 @@ pub struct NaiveBayes {
     num_classes: f64,
     classes: Vec<String>,
     heuristic_weight: f64,
-    cache: Mutex<HashMap<String, bool>>,
+    cache: Mutex<FxHashMap<String, bool>>,
 }
 
 impl NaiveBayes {
@@ -75,7 +76,7 @@ impl NaiveBayes {
             num_classes,
             classes,
             heuristic_weight: 10f64.powi(heuristic_weight),
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(FxHashMap::default()),
         }
     }
 

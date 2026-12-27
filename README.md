@@ -109,6 +109,7 @@ python3 bench/bench.py --synth
 | `src/token.rs` | unknown-word tokens, highlight and replace |
 | `src/report.rs` | reporters and output |
 | `src/wordlist.rs`, `src/normalize.rs`, `src/suggest.rs` | membership and suggestions |
+| `src/fx_hash.rs` | fast hasher for the membership caches |
 | `src/key_tuner.rs` | naive-Bayes key heuristic |
 | `src/embedded.rs`, `src/paths.rs`, `data/` | bundled data |
 | `tests/cli.rs` | end-to-end CLI tests |

@@ -1,10 +1,10 @@
 // A sorted list of words, read from bundled data or the project, with a
 // binary-search membership test over the raw bytes.
 
+use crate::fx_hash::FxHashMap;
 use crate::normalize::spellr_normalize;
 use crate::paths::Library;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -96,7 +96,7 @@ pub struct Wordlist {
     pub label: String,
     source: Source,
     cache: Cache,
-    membership: RwLock<HashMap<String, bool>>,
+    membership: RwLock<FxHashMap<String, bool>>,
 }
 
 impl Wordlist {
@@ -108,7 +108,7 @@ impl Wordlist {
                 relative,
             },
             cache: Cache::Once(OnceLock::new()),
-            membership: RwLock::new(HashMap::new()),
+            membership: RwLock::new(FxHashMap::default()),
         }
     }
 
@@ -117,7 +117,7 @@ impl Wordlist {
             label,
             source: Source::Project { path },
             cache: Cache::Project(RwLock::new(None)),
-            membership: RwLock::new(HashMap::new()),
+            membership: RwLock::new(FxHashMap::default()),
         }
     }
 

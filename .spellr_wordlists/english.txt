@@ -72,6 +72,7 @@ gitignored
 gitignores
 gtm
 hashbang
+hasher
 hellooo
 hexdigit
 honouring
@@ -98,6 +99,7 @@ memoized
 metavar
 mispelled
 mpsc
+mul
 multibyte
 mutex
 newline
@@ -119,6 +121,7 @@ readme
 recognise
 rposition
 rsplit
+rustc
 rustfmt
 rustup
 sftp

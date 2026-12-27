@@ -9,6 +9,8 @@
 - Search wordlists in place by byte offset instead of building a line index
   on load, and order a file's wordlists by byte length rather than line
   count; a one-file run takes about half the time
+- Hash the wordlist and key-classifier caches with an in-crate FxHash instead
+  of SipHash
 - Pass reporters as `&mut dyn Reporter` instead of `&mut Box<dyn Reporter>`
 - Replace the `i32` from `PatternSet::decision` with `last_match`, an
   `Option<bool>` for the polarity of the last matching rule
