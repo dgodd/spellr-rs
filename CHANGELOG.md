@@ -10,6 +10,11 @@
 - Replace the `i32` from `PatternSet::decision` with `last_match`, an
   `Option<bool>` for the polarity of the last matching rule
 - Split the url matchers into `src/url.rs` and `Token` into `src/token.rs`
+- Compute the key classifier's chunk features from run lengths over bytes,
+  with static feature names, a `CharacterSet` enum and ASCII count arrays
+  instead of `String` chunks and `HashMap`s; sum the letter-frequency
+  differences in a fixed order, as the reference does, rather than in hash
+  order
 
 # v0.20.3
 

@@ -10,7 +10,10 @@ use std::sync::Mutex;
 const VOWELS: &str = "aeiouAEIOU";
 const CONSONANTS: &str = "bcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ";
 const BASE64: &str = "aeiouAEIOUbcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ0123456789-_+/=";
-const FEATURE_LETTERS: [char; 11] = ['+', '-', '_', '/', 'A', 'z', 'Z', 'q', 'Q', 'X', 'x'];
+const FEATURE_LETTERS: [u8; 11] = *b"+-_/AzZqQXx";
+const FEATURE_LETTER_NAMES: [&str; 11] = [
+    ":+", ":-", ":_", ":/", ":A", ":z", ":Z", ":q", ":Q", ":X", ":x",
+];
 
 #[derive(Clone, Debug)]
 pub struct FeatureStats {
@@ -107,7 +110,7 @@ impl NaiveBayes {
         )
     }
 
-    fn class_probability(&self, features: &[(String, f64)], class_name: &str) -> f64 {
+    fn class_probability(&self, features: &[(&str, f64)], class_name: &str) -> f64 {
         let mut result = 1.0;
         for (feature, value) in features {
             result *= self.feature_probability(feature, *value, class_name);
@@ -118,14 +121,14 @@ impl NaiveBayes {
         result * (1.0 / self.num_classes)
     }
 
-    fn classify(&self, features: &[(String, f64)]) -> String {
-        let mut best = String::new();
+    fn classify(&self, features: &[(&str, f64)]) -> &str {
+        let mut best = "";
         let mut best_value = f64::NEG_INFINITY;
         for class_name in &self.classes {
             let value = self.class_probability(features, class_name);
             if value > best_value {
                 best_value = value;
-                best = class_name.clone();
+                best = class_name;
             }
         }
         best
@@ -141,6 +144,27 @@ fn gaussian_probability(value: f64, standard_deviation: f64, mean: f64, variance
     (1.0 / (2.0 * std::f64::consts::PI * variance).sqrt()) * exponent.exp()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CharacterSet {
+    Hex,
+    Lower36,
+    Upper36,
+    Base64,
+}
+
+impl CharacterSet {
+    fn size(self) -> usize {
+        match self {
+            CharacterSet::Hex => 16,
+            CharacterSet::Lower36 | CharacterSet::Upper36 => 36,
+            CharacterSet::Base64 => 64,
+        }
+    }
+}
+
+/// Counts of each ASCII byte; every feature only asks about ASCII characters.
+type AsciiCounts = [usize; 128];
+
 pub struct PossibleKey<'a> {
     string: &'a str,
 }
@@ -154,241 +178,172 @@ impl<'a> PossibleKey<'a> {
         self.string.chars().count()
     }
 
-    pub fn features(&self) -> Vec<(String, f64)> {
-        let mut result = Vec::with_capacity(46);
-        let differences = self.letter_frequency_difference();
-        for letter in FEATURE_LETTERS {
-            result.push((
-                format!(":{letter}"),
-                *differences.get(&letter).unwrap_or(&0.0),
-            ));
-        }
+    /// The features in the order the classifier multiplies them, which
+    /// matters for the floating-point result.
+    pub fn features(&self) -> Vec<(&'static str, f64)> {
         let counts = self.letter_count();
-        result.push((":equal".to_string(), *counts.get(&'=').unwrap_or(&0) as f64));
-        result.push((":length".to_string(), self.length() as f64));
+        let differences = self.letter_frequency_difference(&counts);
+        let mut result = Vec::with_capacity(46);
+        for (letter, name) in FEATURE_LETTERS.iter().zip(FEATURE_LETTER_NAMES) {
+            result.push((name, differences[*letter as usize]));
+        }
+        result.push((":equal", counts[b'=' as usize] as f64));
+        result.push((":length", self.length() as f64));
         let set = self.character_set();
-        result.push((
-            ":hex".to_string(),
-            if set == Some("hex") { 1.0 } else { 0.0 },
-        ));
-        result.push((
-            ":lower36".to_string(),
-            if set == Some("lower36") { 1.0 } else { 0.0 },
-        ));
-        result.push((
-            ":upper36".to_string(),
-            if set == Some("upper36") { 1.0 } else { 0.0 },
-        ));
-        result.push((
-            ":base64".to_string(),
-            if set == Some("base64") { 1.0 } else { 0.0 },
-        ));
+        for (name, which) in [
+            (":hex", CharacterSet::Hex),
+            (":lower36", CharacterSet::Lower36),
+            (":upper36", CharacterSet::Upper36),
+            (":base64", CharacterSet::Base64),
+        ] {
+            result.push((name, if set == Some(which) { 1.0 } else { 0.0 }));
+        }
 
-        let title = self.title_chunks();
-        let lower = self.lower_chunks();
-        let upper = self.upper_chunks();
-        let alpha = self.alpha_chunks();
-        let alnum = self.alnum_chunks();
-        let digit = self.digit_chunks();
+        let bytes = self.string.as_bytes();
+        let title = title_run_lengths(bytes);
+        let lower = run_lengths(bytes, |byte| byte.is_ascii_lowercase());
+        let upper = run_lengths(bytes, |byte| byte.is_ascii_uppercase());
+        let alpha = run_lengths(bytes, |byte| byte.is_ascii_alphabetic());
+        let alnum = run_lengths(bytes, |byte| byte.is_ascii_alphanumeric());
+        let digit = run_lengths(bytes, |byte| byte.is_ascii_digit());
 
-        result.push((":mean_title_chunk_size".to_string(), mean_len(&title)));
+        result.push((":mean_title_chunk_size", mean_len(&title)));
+        result.push((":variance_title_chunk_size", variance_len(&title)));
+        result.push((":max_title_chunk_size", maximum_len(&title)));
+        result.push((":mean_lower_chunk_size", mean_len(&lower)));
+        result.push((":variance_lower_chunk_size", variance_len(&lower)));
+        result.push((":mean_upper_chunk_size", mean_len(&upper)));
+        result.push((":variance_upper_chunk_size", variance_len(&upper)));
+        result.push((":mean_alpha_chunk_size", mean_len(&alpha)));
+        result.push((":variance_alpha_chunk_size", variance_len(&alpha)));
+        result.push((":mean_alnum_chunk_size", mean_len(&alnum)));
+        result.push((":variance_alnum_chunk_size", variance_len(&alnum)));
+        result.push((":mean_digit_chunk_size", mean_len(&digit)));
+        result.push((":variance_digit_chunk_size", variance_len(&digit)));
+        result.push((":vowel_consonant_ratio", vowel_consonant_ratio(&counts)));
+        result.push((":alpha_chunks", alpha.len() as f64));
+        result.push((":alnum_chunks", alnum.len() as f64));
+        result.push((":digit_chunks", digit.len() as f64));
+        result.push((":title_chunks", title.len() as f64));
+        // In BASE64 order, as the reference's insertion-ordered hash sums them.
+        let difference_values: Vec<f64> = BASE64
+            .bytes()
+            .map(|byte| differences[byte as usize])
+            .collect();
         result.push((
-            ":variance_title_chunk_size".to_string(),
-            variance_len(&title),
-        ));
-        result.push((":max_title_chunk_size".to_string(), maximum_len(&title)));
-        result.push((":mean_lower_chunk_size".to_string(), mean_len(&lower)));
-        result.push((
-            ":variance_lower_chunk_size".to_string(),
-            variance_len(&lower),
-        ));
-        result.push((":mean_upper_chunk_size".to_string(), mean_len(&upper)));
-        result.push((
-            ":variance_upper_chunk_size".to_string(),
-            variance_len(&upper),
-        ));
-        result.push((":mean_alpha_chunk_size".to_string(), mean_len(&alpha)));
-        result.push((
-            ":variance_alpha_chunk_size".to_string(),
-            variance_len(&alpha),
-        ));
-        result.push((":mean_alnum_chunk_size".to_string(), mean_len(&alnum)));
-        result.push((
-            ":variance_alnum_chunk_size".to_string(),
-            variance_len(&alnum),
-        ));
-        result.push((":mean_digit_chunk_size".to_string(), mean_len(&digit)));
-        result.push((
-            ":variance_digit_chunk_size".to_string(),
-            variance_len(&digit),
-        ));
-        result.push((
-            ":vowel_consonant_ratio".to_string(),
-            self.vowel_consonant_ratio(),
-        ));
-        result.push((":alpha_chunks".to_string(), alpha.len() as f64));
-        result.push((":alnum_chunks".to_string(), alnum.len() as f64));
-        result.push((":digit_chunks".to_string(), digit.len() as f64));
-        result.push((":title_chunks".to_string(), title.len() as f64));
-        let difference_values: Vec<f64> = differences.values().copied().collect();
-        result.push((
-            ":mean_letter_frequency_difference".to_string(),
+            ":mean_letter_frequency_difference",
             mean_f64(&difference_values),
         ));
+        // The reference names this a variance but computes the maximum.
         result.push((
-            ":variance_letter_frequency_difference".to_string(),
+            ":variance_letter_frequency_difference",
             maximum_f64(&difference_values),
         ));
         result
     }
 
-    fn character_set(&self) -> Option<&'static str> {
-        if !self.string.is_empty()
-            && self
-                .string
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || c == '-')
-        {
-            return Some("hex");
+    fn character_set(&self) -> Option<CharacterSet> {
+        let string = self.string;
+        if string.is_empty() {
+            return None;
         }
-        if !self.string.is_empty()
-            && self
-                .string
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        if string
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
         {
-            return Some("lower36");
+            return Some(CharacterSet::Hex);
         }
-        if !self.string.is_empty()
-            && self
-                .string
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        if string
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
         {
-            return Some("upper36");
+            return Some(CharacterSet::Lower36);
         }
-        let trimmed = self.string.trim_end_matches('=');
-        let padding = self.string.len() - trimmed.len();
+        if string
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        {
+            return Some(CharacterSet::Upper36);
+        }
+        let trimmed = string.trim_end_matches('=');
+        let padding = string.len() - trimmed.len();
         if padding <= 2
             && !trimmed.is_empty()
-            && trimmed
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '+' || c == '/')
+            && trimmed.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'+' | b'/')
+            })
         {
-            return Some("base64");
+            return Some(CharacterSet::Base64);
         }
         None
     }
 
-    fn character_set_total(&self) -> usize {
-        match self.character_set() {
-            Some("hex") => 16,
-            Some("lower36") | Some("upper36") => 36,
-            Some("base64") => 64,
-            _ => 0,
-        }
-    }
-
     fn ideal_letter_frequency(&self) -> f64 {
-        let total = self.character_set_total();
-        if total == 0 {
-            f64::INFINITY
-        } else {
-            (1.0 / total as f64) * self.length() as f64
+        match self.character_set() {
+            None => f64::INFINITY,
+            Some(set) => (1.0 / set.size() as f64) * self.length() as f64,
         }
     }
 
-    fn letter_count(&self) -> HashMap<char, usize> {
-        let mut counts = HashMap::new();
-        for c in self.string.chars() {
-            *counts.entry(c).or_insert(0) += 1;
+    fn letter_count(&self) -> AsciiCounts {
+        let mut counts = [0; 128];
+        for byte in self.string.bytes().filter(u8::is_ascii) {
+            counts[byte as usize] += 1;
         }
         counts
     }
 
-    fn letter_frequency_difference(&self) -> HashMap<char, f64> {
-        let counts = self.letter_count();
+    /// For each BASE64 character, how far its frequency is from the ideal
+    /// for the string's character set; zero for any other byte.
+    fn letter_frequency_difference(&self, counts: &AsciiCounts) -> [f64; 128] {
         let ideal = self.ideal_letter_frequency();
         let length = self.length();
-        let mut differences = HashMap::new();
-        for c in BASE64.chars() {
+        let mut differences = [0.0; 128];
+        for byte in BASE64.bytes() {
             let frequency = if length == 0 {
                 0.0
             } else {
-                *counts.get(&c).unwrap_or(&0) as f64 / length as f64
+                counts[byte as usize] as f64 / length as f64
             };
-            differences.insert(c, (frequency - ideal).abs());
+            differences[byte as usize] = (frequency - ideal).abs();
         }
         differences
     }
-
-    fn vowel_consonant_ratio(&self) -> f64 {
-        let counts = self.letter_count();
-        let mut vowels = 0usize;
-        let mut consonants = 0usize;
-        for c in VOWELS.chars() {
-            vowels += *counts.get(&c).unwrap_or(&0);
-        }
-        for c in CONSONANTS.chars() {
-            consonants += *counts.get(&c).unwrap_or(&0);
-        }
-        (vowels / if consonants == 0 { 1 } else { consonants }) as f64
-    }
-
-    fn digit_chunks(&self) -> Vec<String> {
-        scan_runs(self.string, |c| c.is_ascii_digit())
-    }
-
-    fn title_chunks(&self) -> Vec<String> {
-        let chars: Vec<char> = self.string.chars().collect();
-        let mut result = Vec::new();
-        let mut index = 0;
-        while index < chars.len() {
-            if chars[index].is_ascii_uppercase()
-                && index + 1 < chars.len()
-                && chars[index + 1].is_ascii_lowercase()
-            {
-                let start = index;
-                index += 1;
-                while index < chars.len() && chars[index].is_ascii_lowercase() {
-                    index += 1;
-                }
-                result.push(chars[start..index].iter().collect());
-            } else {
-                index += 1;
-            }
-        }
-        result
-    }
-
-    fn lower_chunks(&self) -> Vec<String> {
-        scan_runs(self.string, |c| c.is_ascii_lowercase())
-    }
-
-    fn upper_chunks(&self) -> Vec<String> {
-        scan_runs(self.string, |c| c.is_ascii_uppercase())
-    }
-
-    fn alpha_chunks(&self) -> Vec<String> {
-        scan_runs(self.string, |c| c.is_ascii_alphabetic())
-    }
-
-    fn alnum_chunks(&self) -> Vec<String> {
-        scan_runs(self.string, |c| c.is_ascii_alphanumeric())
-    }
 }
 
-fn scan_runs<F: Fn(char) -> bool>(text: &str, predicate: F) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
+fn vowel_consonant_ratio(counts: &AsciiCounts) -> f64 {
+    let total =
+        |letters: &str| -> usize { letters.bytes().map(|byte| counts[byte as usize]).sum() };
+    let vowels = total(VOWELS);
+    let consonants = total(CONSONANTS);
+    // Integer division, as in the reference.
+    (vowels / consonants.max(1)) as f64
+}
+
+/// The lengths of the maximal runs of bytes matching `predicate`. Every
+/// predicate is ASCII-only, so byte lengths equal character counts.
+fn run_lengths(bytes: &[u8], predicate: impl Fn(u8) -> bool) -> Vec<usize> {
+    bytes
+        .split(|byte| !predicate(*byte))
+        .filter(|run| !run.is_empty())
+        .map(<[u8]>::len)
+        .collect()
+}
+
+/// The lengths of runs of an uppercase letter followed by lowercase ones.
+fn title_run_lengths(bytes: &[u8]) -> Vec<usize> {
     let mut result = Vec::new();
     let mut index = 0;
-    while index < chars.len() {
-        if predicate(chars[index]) {
+    while index < bytes.len() {
+        if bytes[index].is_ascii_uppercase()
+            && bytes.get(index + 1).is_some_and(u8::is_ascii_lowercase)
+        {
             let start = index;
-            while index < chars.len() && predicate(chars[index]) {
+            index += 1;
+            while bytes.get(index).is_some_and(u8::is_ascii_lowercase) {
                 index += 1;
             }
-            result.push(chars[start..index].iter().collect());
+            result.push(index - start);
         } else {
             index += 1;
         }
@@ -396,36 +351,30 @@ fn scan_runs<F: Fn(char) -> bool>(text: &str, predicate: F) -> Vec<String> {
     result
 }
 
-fn mean_len(values: &[String]) -> f64 {
-    if values.is_empty() {
+fn mean_len(lengths: &[usize]) -> f64 {
+    if lengths.is_empty() {
         return 0.0;
     }
-    let total: usize = values.iter().map(String::len).sum();
-    total as f64 / values.len() as f64
+    lengths.iter().sum::<usize>() as f64 / lengths.len() as f64
 }
 
-fn variance_len(values: &[String]) -> f64 {
-    if values.is_empty() {
+fn variance_len(lengths: &[usize]) -> f64 {
+    if lengths.is_empty() {
         return 0.0;
     }
-    let average = mean_len(values);
-    let total: f64 = values
+    let average = mean_len(lengths);
+    let total: f64 = lengths
         .iter()
-        .map(|value| {
-            let difference = average - value.len() as f64;
+        .map(|length| {
+            let difference = average - *length as f64;
             difference * difference
         })
         .sum();
-    total / values.len() as f64
+    total / lengths.len() as f64
 }
 
-fn maximum_len(values: &[String]) -> f64 {
-    values
-        .iter()
-        .map(String::len)
-        .max()
-        .map(|value| value as f64)
-        .unwrap_or(0.0)
+fn maximum_len(lengths: &[usize]) -> f64 {
+    lengths.iter().max().map_or(0.0, |length| *length as f64)
 }
 
 fn mean_f64(values: &[f64]) -> f64 {
@@ -466,7 +415,44 @@ mod tests {
     fn possible_key_without_a_character_set() {
         let possible = PossibleKey::new("caf\u{e9}");
         assert!(possible.character_set().is_none());
-        assert_eq!(possible.character_set_total(), 0);
+        assert!(possible.ideal_letter_frequency().is_infinite());
+    }
+
+    #[test]
+    fn measures_runs_and_title_runs() {
+        let bytes = "oneTWO12six\u{e9}xIsNiceA".as_bytes();
+        assert_eq!(
+            run_lengths(bytes, |byte| byte.is_ascii_lowercase()),
+            [3, 3, 1, 1, 3]
+        );
+        assert_eq!(run_lengths(bytes, |byte| byte.is_ascii_digit()), [2]);
+        assert_eq!(run_lengths(b"", |byte| byte.is_ascii_digit()), [0usize; 0]);
+        assert_eq!(title_run_lengths(bytes), [2, 4]);
+        assert_eq!(title_run_lengths(b"ABC"), [0usize; 0]);
+    }
+
+    #[test]
+    fn character_sets_and_counts() {
+        assert_eq!(
+            PossibleKey::new("dead-beef").character_set(),
+            Some(CharacterSet::Hex)
+        );
+        assert_eq!(
+            PossibleKey::new("abc123xyz").character_set(),
+            Some(CharacterSet::Lower36)
+        );
+        assert_eq!(
+            PossibleKey::new("ABC123XYZ").character_set(),
+            Some(CharacterSet::Upper36)
+        );
+        assert_eq!(
+            PossibleKey::new("aB+/c==").character_set(),
+            Some(CharacterSet::Base64)
+        );
+        assert_eq!(PossibleKey::new("aB+/c===").character_set(), None);
+        let counts = PossibleKey::new("eat==\u{e9}").letter_count();
+        assert_eq!(counts[b'=' as usize], 2);
+        assert_eq!(vowel_consonant_ratio(&counts), 2.0);
     }
 
     #[test]
