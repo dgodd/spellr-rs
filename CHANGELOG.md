@@ -1,4 +1,4 @@
-# Unreleased
+# v0.20.4
 
 - Respect `.git/info/exclude`, nested `.gitignore` files and the global
   excludes file (`core.excludesFile` or `$XDG_CONFIG_HOME/git/ignore`) when

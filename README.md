@@ -1,6 +1,6 @@
 # spellr (Rust)
 
-A source-code spell checker, version 0.20.3, ported from
+A source-code spell checker, version 0.20.4, ported from
 [robotdana/spellr](https://github.com/robotdana/spellr) 0.12.0. It has
 **no crate dependencies**; everything is `std`.
 
