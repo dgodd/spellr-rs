@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark spellr-rs against spellr-iyi and the Ruby original.
+"""Benchmark spellr-rs against the Ruby original.
 
 Corpora are directories to check. Pass them as label=path; the Ruby
 repository next to this crate is the default corpus.
@@ -71,7 +71,6 @@ def main():
         help="a directory to check (repeatable)",
     )
     parser.add_argument("--rust", default=str(root / "target" / "release" / "spellr"))
-    parser.add_argument("--iyi", default=str(root.parent / "spellr-iyi" / "spellr-bin"))
     parser.add_argument(
         "--ruby",
         default=str(root.parent / "spellr" / "exe" / "spellr"),
@@ -98,7 +97,6 @@ def main():
 
     implementations = [
         ("rust", [args.rust]),
-        ("iyi", [args.iyi]),
         ("ruby", ["ruby", args.ruby]),
     ]
     modes = [("serial", ["--no-parallel"]), ("parallel", ["--parallel"])]

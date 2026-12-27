@@ -5,8 +5,8 @@ Working notes for agents changing this repository. User-facing docs are in
 
 ## What this is
 
-A zero-dependency Rust port of `spellr-iyi` 0.12.1 (itself
-[robotdana/spellr](https://github.com/robotdana/spellr) 0.12.0): a
+A zero-dependency Rust port of
+[robotdana/spellr](https://github.com/robotdana/spellr) 0.12.0, a
 source-code spell checker. `src/main.rs` is the executable and the modules
 live under `src/`. `Cargo.toml` has an empty `[dependencies]` section and
 must keep it.
@@ -38,18 +38,18 @@ changes that premise; prefer extending the existing modules.
 
 ## Data and embedding
 
-`data/` mirrors the embedded paths from `../spellr-iyi`:
+`data/` holds the embedded files, copied from the Ruby original in
+`../spellr`:
 
 ```
-data/wordlists/**/*.txt
-data/spellr/default_config.yml
-data/spellr/key_tuner/data.yml
+data/wordlists/**/*.txt          <- ../spellr/wordlists/**/*.txt
+data/spellr/default_config.yml   <- ../spellr/lib/.spellr.yml
+data/spellr/key_tuner/data.yml   <- ../spellr/lib/spellr/key_tuner/data.yml
 ```
 
-`src/embedded.rs` embeds them with `include_bytes!`; unlike the iyi build
-there are no `.zst` blobs. Rules:
+`src/embedded.rs` embeds them uncompressed with `include_bytes!`. Rules:
 
-- `../spellr-iyi` is the source of truth for the data. Copy changes from
+- `../spellr` is the source of truth for the data. Copy changes from
   there rather than editing `data/` by hand, and commit them together.
 - If an embedded file is added or removed, update the `match` in
   `src/embedded.rs`.
@@ -60,12 +60,12 @@ there are no `.zst` blobs. Rules:
 
 ## Behaviour contract
 
-Output and exit codes must match `spellr-iyi`. Build the iyi release in
-`../spellr-iyi` and diff stdout and stderr for:
+Output and exit codes must match the Ruby original, `ruby
+../spellr/exe/spellr`. Diff stdout and stderr for:
 
 - `--quiet`, normal, `--wordlist`, `--autocorrect` (stdout and the edited
   files), `--dry-run`, `--help`, `--version`, and parse errors;
-- `--parallel` against `--no-parallel`, and against iyi's output;
+- `--parallel` against `--no-parallel`, and against the reference output;
 - the Ruby repository (`../spellr`), this repository, and a fixture with
   URLs, hex, keys, apostrophes, non-ASCII words and disable blocks.
 
@@ -127,8 +127,8 @@ these properties when changing them:
 ## Benchmarks
 
 Use release builds, a warm page cache, and the minimum and median of about
-11 runs. `bench/bench.py` measures Rust, `../spellr-iyi/spellr-bin` and
-`ruby ../spellr/exe/spellr` on the given directories. Current figures are
+11 runs. `bench/bench.py` measures Rust and `ruby ../spellr/exe/spellr`
+on the given directories. Current figures are
 in `README.md`; do not benchmark debug builds.
 
 ## Repository map

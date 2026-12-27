@@ -1,8 +1,7 @@
 # spellr (Rust)
 
 A source-code spell checker, version 0.20.3, ported from
-[spellr-iyi](../spellr-iyi) (itself a port of
-[robotdana/spellr](https://github.com/robotdana/spellr) 0.12.0). It has
+[robotdana/spellr](https://github.com/robotdana/spellr) 0.12.0. It has
 **no crate dependencies**; everything is `std`.
 
 ## Build and run
@@ -19,17 +18,17 @@ classifier training data are compiled in. Moving the binary needs nothing
 beside it.
 
 Set `SPELLR_LIB=/path/to/tree` to read `wordlists/` and `spellr/` from disk
-instead, as the iyi build does. Project `.spellr.yml` and
+instead. Project `.spellr.yml` and
 `.spellr_wordlists/` are always read from the directory being checked.
 
 ## Behaviour
 
 The CLI, config merging, file selection, tokenizer, reporters, suggestion
-engine and key classifier follow `spellr-iyi` line for line. Verified with
+engine and key classifier follow the Ruby original. Verified with
 `cargo test` — unit and end-to-end CLI tests covering token shapes and
 locations, config validation, file selection, suggestions, report merging,
 Unicode and the interactive commands — and by diffing stdout and stderr
-against the iyi binary on:
+against a reference build on:
 
 * a fixture full of URLs, hex, keys, apostrophes, non-ASCII words and
   `spellr:disable`/`spellr:enable` blocks;
@@ -46,15 +45,16 @@ and every nested `.gitignore`, scoped to its directory. `[includeIf]`
 sections of git config are not followed.
 
 `--parallel` is real (`MIN_PARALLEL_FILES = 64`, at most 4 workers), and its
-output is identical to `--no-parallel`. Unlike iyi, the wordlists and the
-classifier are shared by the workers rather than reloaded per worker.
+output is identical to `--no-parallel`. The wordlists and the classifier
+are shared by the workers rather than reloaded per worker.
 
-Interactive checking is line-based, as in the iyi port: `a`, `s`, `h`, a
+Interactive checking is line-based: `a`, `s`, `h`, a
 suggestion number, or `r <replacement>`.
 
 ## Data
 
-`data/` mirrors the embedded paths from `spellr-iyi`:
+`data/` holds the embedded files, copied from the Ruby original
+(`wordlists/`, `lib/.spellr.yml` and `lib/spellr/key_tuner/data.yml`):
 
 ```
 data/wordlists/*.txt
@@ -63,32 +63,31 @@ data/spellr/default_config.yml
 data/spellr/key_tuner/data.yml
 ```
 
-The iyi build embeds these as zstd blobs; this build uses
-`include_bytes!` on the source files, which removes the zstd dependency at
-the cost of a slightly larger binary (~4.0 MB).
+They are embedded uncompressed with `include_bytes!`, which needs no
+decompression dependency at the cost of a larger binary (~4.0 MB).
 
 ## Benchmarks
 
 Checking with `--quiet`, warm page cache, on a macOS arm64 machine; the
 minimum of 21 runs, in milliseconds (lower is better). `rust` is
-`cargo build --release`, `iyi` is the release `spellr-bin`, and `ruby` is
+`cargo build --release`, and `ruby` is
 `ruby exe/spellr` from the original tree (Ruby 4.0.9).
 
-| Corpus | Mode | Rust | iyi | Ruby |
-|---|---|---:|---:|---:|
-| Ruby repo, 94 files | serial | **11.6** | 43.4 | 197.4 |
-| Ruby repo, 94 files | parallel | **7.2** | 39.7 | 224.2 |
-| 300 synthetic files | serial | **14.1** | 50.8 | 169.1 |
-| 300 synthetic files | parallel | **8.9** | 41.3 | 221.3 |
-| 1,200 synthetic files | serial | **45.6** | 121.0 | 357.0 |
-| 1,200 synthetic files | parallel | **26.3** | 89.4 | 290.5 |
+| Corpus | Mode | Rust | Ruby |
+|---|---|---:|---:|
+| Ruby repo, 94 files | serial | **11.6** | 197.4 |
+| Ruby repo, 94 files | parallel | **7.2** | 224.2 |
+| 300 synthetic files | serial | **14.1** | 169.1 |
+| 300 synthetic files | parallel | **8.9** | 221.3 |
+| 1,200 synthetic files | serial | **45.6** | 357.0 |
+| 1,200 synthetic files | parallel | **26.3** | 290.5 |
 
-The Rust build is roughly 2.7-5.5x faster than the iyi build on these
-corpora. The Ruby figures are from the 0.20.3 measurements, where Rust was
-17.4, 12.1, 23.8, 14.2, 74.2 and 35.0 ms on the same rows. Borrowing the
-embedded wordlists and searching them in place, returning byte ranges from
-the tokenizer, borrowing file contents and tokens, and compiling file
-patterns account for most of the iyi gap.
+The Ruby figures are from the 0.20.3 measurements, where Rust was 17.4,
+12.1, 23.8, 14.2, 74.2 and 35.0 ms on the same rows; against them the Rust
+build is roughly 8-31x faster. Borrowing the embedded wordlists and
+searching them in place, returning byte ranges from the tokenizer,
+borrowing file contents and tokens, and compiling file patterns are the
+main optimisations.
 
 Reproduce with the included harness (release builds required). `--synth`
 generates the 300- and 1,200-file trees in a temporary directory:

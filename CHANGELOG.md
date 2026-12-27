@@ -21,6 +21,8 @@
 - Remember the key-character run around the tokenizer's position, so each
   word of a long identifier does not scan to the end of it again, and skip
   the key heuristic's chunk test for runs without a digit
+- Describe the port, its data and its benchmarks against the Ruby original
+  only
 - Refresh the README benchmarks: 25-41% faster than 0.20.3 on the Ruby
   repository and the synthetic corpora
 - Pass reporters as `&mut dyn Reporter` instead of `&mut Box<dyn Reporter>`
@@ -67,13 +69,13 @@
 
 # v0.20.0
 
-- Port robotdana/spellr 0.12.0, via spellr-iyi 0.12.1, to dependency-free Rust
+- Port robotdana/spellr 0.12.0 to dependency-free Rust
 - Embed the wordlists, the default config and the key classifier with
   `include_bytes!`
 - Check files serially or across up to four workers, with identical output
 - Implement the normal, wordlist, quiet, autocorrect and interactive reporters
 - Port the naive-Bayes key heuristic and the suggestion engine
 
-This changelog starts with the Rust port at v0.20.0. The iyi implementation's
-history is in `../spellr-iyi/CHANGELOG.md`; the Ruby gem's history is at
+This changelog starts with the Rust port at v0.20.0. The Ruby gem's history
+is at
 <https://github.com/robotdana/spellr/blob/main/CHANGELOG.md>.

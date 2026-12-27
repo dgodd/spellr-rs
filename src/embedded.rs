@@ -1,5 +1,5 @@
-// Bundled data, copied verbatim into the binary. The iyi build embeds zstd
-// blobs; the Rust build embeds the source files and saves a dependency.
+// Bundled data, copied verbatim into the binary: the source files are
+// embedded uncompressed, so no decompression dependency is needed.
 
 pub fn embedded(name: &str) -> Option<&'static [u8]> {
     match name {

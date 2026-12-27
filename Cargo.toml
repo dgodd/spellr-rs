@@ -2,7 +2,7 @@
 name = "spellr"
 version = "0.20.3"
 edition = "2021"
-description = "A source-code spell checker, ported from spellr-iyi"
+description = "A source-code spell checker, ported from robotdana/spellr"
 
 [[bin]]
 name = "spellr"
