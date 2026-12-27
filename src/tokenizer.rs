@@ -30,6 +30,17 @@ pub struct LineTokenizer<'a> {
     bayes: &'a NaiveBayes,
     skip_key: bool,
     urls: UrlFinder<'a>,
+    key_run: Option<KeyRun>,
+}
+
+/// A run of key characters: `[start, chars_end)`, then `=` padding up to
+/// `finish`, and whether the characters include a digit.
+#[derive(Clone, Copy)]
+struct KeyRun {
+    start: usize,
+    chars_end: usize,
+    finish: usize,
+    has_digit: bool,
 }
 
 impl<'a> LineTokenizer<'a> {
@@ -74,6 +85,7 @@ impl<'a> LineTokenizer<'a> {
             bayes,
             skip_key,
             urls: UrlFinder::new(bytes),
+            key_run: None,
         }
     }
 
@@ -510,18 +522,15 @@ impl<'a> LineTokenizer<'a> {
         if !letter_byte(first) && !first.is_ascii_digit() {
             return false;
         }
-        let mut finish = offset;
-        while finish < limit && key_char(self.bytes[finish]) {
-            finish += 1;
-        }
-        while finish < limit && self.bytes[finish] == b'=' {
-            finish += 1;
-        }
+        let run = self.key_run(offset);
+        let finish = run.finish;
         let length = finish - offset;
         if length < self.config.key_minimum_length {
             return false;
         }
-        if !three_chunk(self.bytes, offset, finish) || self.next_is_alnum(finish) {
+        // Both shapes `three_chunk` accepts need a digit.
+        if !run.has_digit || !three_chunk(self.bytes, offset, finish) || self.next_is_alnum(finish)
+        {
             return false;
         }
         if length > KEY_MAX_LENGTH {
@@ -537,6 +546,36 @@ impl<'a> LineTokenizer<'a> {
         }
         self.byte_pos = finish;
         true
+    }
+
+    /// The run of key characters from `offset` and its `=` padding. A run is
+    /// maximal, so every offset inside it shares the same end; the last one is
+    /// kept so each word of a long identifier does not scan the rest again.
+    fn key_run(&mut self, offset: usize) -> KeyRun {
+        if let Some(run) = self.key_run {
+            if run.start <= offset && offset < run.chars_end {
+                return run;
+            }
+        }
+        let limit = self.bytes.len();
+        let mut chars_end = offset;
+        let mut has_digit = false;
+        while chars_end < limit && key_char(self.bytes[chars_end]) {
+            has_digit |= self.bytes[chars_end].is_ascii_digit();
+            chars_end += 1;
+        }
+        let mut finish = chars_end;
+        while finish < limit && self.bytes[finish] == b'=' {
+            finish += 1;
+        }
+        let run = KeyRun {
+            start: offset,
+            chars_end,
+            finish,
+            has_digit,
+        };
+        self.key_run = Some(run);
+        run
     }
 
     fn skip_after_key(&mut self) -> bool {

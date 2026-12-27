@@ -18,6 +18,9 @@
   them, and return a `Restart` rather than a cloned `Token` from reporters
 - Answer the url pre-check from a per-segment cache instead of scanning to
   the next whitespace at every offset
+- Remember the key-character run around the tokenizer's position, so each
+  word of a long identifier does not scan to the end of it again, and skip
+  the key heuristic's chunk test for runs without a digit
 - Pass reporters as `&mut dyn Reporter` instead of `&mut Box<dyn Reporter>`
 - Replace the `i32` from `PatternSet::decision` with `last_match`, an
   `Option<bool>` for the polarity of the last matching rule
