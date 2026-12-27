@@ -1,7 +1,7 @@
 // Did-you-mean suggestions: rank the dictionary by Jaro-Winkler similarity,
 // then narrow by edit distance.
 
-use crate::tokenizer::Token;
+use crate::token::Token;
 use crate::wordlist::Wordlist;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -254,7 +254,7 @@ mod tests {
     use crate::file::File;
     use crate::paths::Library;
     use crate::test_support::temp_dir;
-    use crate::tokenizer::Token;
+    use crate::token::Token;
     use std::path::PathBuf;
     use std::sync::{Arc, OnceLock};
 

@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::suggest::suggestions;
-use crate::tokenizer::Token;
+use crate::token::Token;
 use crate::wordlist::Wordlist;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::io::Write;

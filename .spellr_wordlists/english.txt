@@ -116,6 +116,7 @@ pwd
 qux
 qwzxqwzx
 readme
+recognise
 rsplit
 rustfmt
 rustup

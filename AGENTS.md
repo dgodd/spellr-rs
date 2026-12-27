@@ -130,7 +130,8 @@ in `README.md`; do not benchmark debug builds.
 | `src/file_list.rs`, `src/pattern.rs`, `src/file.rs` | file selection and reads |
 | `src/gitignore.rs` | git ignore files and the global excludes file |
 | `src/check.rs` | serial and parallel checking |
-| `src/tokenizer.rs`, `src/term.rs` | word scanning |
+| `src/tokenizer.rs`, `src/term.rs`, `src/url.rs` | word scanning, url matching |
+| `src/token.rs` | unknown-word tokens, highlight and replace |
 | `src/report.rs` | reporters and output |
 | `src/wordlist.rs`, `src/normalize.rs`, `src/suggest.rs` | membership and suggestions |
 | `src/key_tuner.rs` | naive-Bayes key heuristic |

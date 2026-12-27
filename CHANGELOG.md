@@ -9,6 +9,7 @@
 - Pass reporters as `&mut dyn Reporter` instead of `&mut Box<dyn Reporter>`
 - Replace the `i32` from `PatternSet::decision` with `last_match`, an
   `Option<bool>` for the polarity of the last matching rule
+- Split the url matchers into `src/url.rs` and `Token` into `src/token.rs`
 
 # v0.20.3
 

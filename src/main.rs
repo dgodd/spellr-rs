@@ -14,7 +14,9 @@ mod suggest;
 mod term;
 #[cfg(test)]
 mod test_support;
+mod token;
 mod tokenizer;
+mod url;
 mod wordlist;
 mod yaml;
 
