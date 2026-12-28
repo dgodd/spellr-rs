@@ -1,8 +1,3 @@
-# Unreleased
-
-- Download the Blood installer outside the checkout in CI, so the
-  self-check does not spell-check it
-
 # v0.21.0
 
 - Rewrite the port in Blood 0.0.24 (std only, no packages) in place of
@@ -21,7 +16,9 @@
 - Keep a symlinked file's link and mode when autocorrecting it, writing the
   target in place
 - Run `blood check`, `blood lint`, `blood test` and the self-check in CI on
-  Linux and macOS, and build the release tarballs with `blood build`
+  Linux and macOS, and build the release tarballs with `blood build`;
+  download the Blood installer outside the checkout so the self-check does
+  not spell-check it
 
 # v0.20.6
 
