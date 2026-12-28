@@ -1,3 +1,8 @@
+# Unreleased
+
+- Download the Blood installer outside the checkout in CI, so the
+  self-check does not spell-check it
+
 # v0.21.0
 
 - Rewrite the port in Blood 0.0.24 (std only, no packages) in place of
