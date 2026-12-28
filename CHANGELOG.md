@@ -1,3 +1,9 @@
+# Unreleased
+
+- Move to the 2024 edition: collapse nested `if let`s into let chains,
+  reformat with the 2024 style, and mark a test helper's returned closure
+  `use<>`
+
 # v0.20.5
 
 - Compile the key classifier's `data.yml` into tables at build time with a

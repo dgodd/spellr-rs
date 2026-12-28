@@ -218,7 +218,7 @@ mod tests {
     use crate::test_support::temp_dir;
     use std::collections::HashMap;
 
-    fn env_from(pairs: &[(&str, String)]) -> impl Fn(&str) -> Option<String> {
+    fn env_from(pairs: &[(&str, String)]) -> impl Fn(&str) -> Option<String> + use<> {
         let map: HashMap<String, String> = pairs
             .iter()
             .map(|(key, value)| (key.to_string(), value.clone()))

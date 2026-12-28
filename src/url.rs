@@ -241,11 +241,7 @@ impl<'a> Url<'a> {
         while index < limit && self.bytes[index].is_ascii_digit() {
             index += 1;
         }
-        if index == start {
-            offset
-        } else {
-            index
-        }
+        if index == start { offset } else { index }
     }
 
     fn match_path(&self, offset: usize, limit: usize) -> usize {
@@ -315,11 +311,7 @@ impl<'a> Url<'a> {
                 break;
             }
         }
-        if index == start {
-            offset
-        } else {
-            index
-        }
+        if index == start { offset } else { index }
     }
 
     fn match_rest(&self, offset: usize, limit: usize) -> usize {

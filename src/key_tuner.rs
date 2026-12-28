@@ -61,10 +61,10 @@ impl NaiveBayes {
     }
 
     pub fn key(&self, string: &str) -> bool {
-        if let Ok(cache) = self.cache.lock() {
-            if let Some(answer) = cache.get(string) {
-                return *answer;
-            }
+        if let Ok(cache) = self.cache.lock()
+            && let Some(answer) = cache.get(string)
+        {
+            return *answer;
         }
         let answer = self
             .classify(&PossibleKey::new(string).features())

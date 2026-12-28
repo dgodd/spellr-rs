@@ -4,13 +4,13 @@
 use crate::config::Config;
 use crate::file::File;
 use crate::key_tuner::NaiveBayes;
-use crate::report::{aqua, build, FileReport, Reporter, ReporterKind};
+use crate::report::{FileReport, Reporter, ReporterKind, aqua, build};
 use crate::token::{Restart, Token};
-use crate::tokenizer::{line_disabled, LineTokenizer};
+use crate::tokenizer::{LineTokenizer, line_disabled};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 const MAX_WORKERS: usize = 4;

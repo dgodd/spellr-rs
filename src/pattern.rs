@@ -60,10 +60,11 @@ impl Glob {
         if plain(pattern) {
             return Glob::Literal(pattern.to_string());
         }
-        if let Some(suffix) = pattern.strip_prefix('*') {
-            if !whole_path && plain(suffix) {
-                return Glob::Suffix(suffix.to_string());
-            }
+        if let Some(suffix) = pattern.strip_prefix('*')
+            && !whole_path
+            && plain(suffix)
+        {
+            return Glob::Suffix(suffix.to_string());
         }
         Glob::General(Compiled::new(pattern))
     }

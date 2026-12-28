@@ -2,7 +2,7 @@
 // configured excludes and includes and git's ignore files (see gitignore.rs).
 
 use crate::config::Config;
-use crate::file::{relative_path, File};
+use crate::file::{File, relative_path};
 use crate::gitignore::GitIgnore;
 use crate::pattern::PatternSet;
 use std::collections::HashSet;
@@ -180,10 +180,11 @@ fn walk_all(directory: &Path, result: &mut Vec<PathBuf>) {
     paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
     for path in paths {
         result.push(path.clone());
-        if let Ok(metadata) = std::fs::symlink_metadata(&path) {
-            if metadata.is_dir() && !metadata.file_type().is_symlink() {
-                walk_all(&path, result);
-            }
+        if let Ok(metadata) = std::fs::symlink_metadata(&path)
+            && metadata.is_dir()
+            && !metadata.file_type().is_symlink()
+        {
+            walk_all(&path, result);
         }
     }
 }

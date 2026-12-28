@@ -313,14 +313,18 @@ mod tests {
         let config = Config::new(dir.clone(), None);
         assert_eq!(config.word_minimum_length, 2);
         assert!(config.includes.contains(&"*.*".to_string()));
-        assert!(config
-            .languages
-            .iter()
-            .any(|language| language.name == "french"));
-        assert!(config
-            .languages
-            .iter()
-            .any(|language| language.name == "english"));
+        assert!(
+            config
+                .languages
+                .iter()
+                .any(|language| language.name == "french")
+        );
+        assert!(
+            config
+                .languages
+                .iter()
+                .any(|language| language.name == "english")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -416,9 +420,11 @@ mod tests {
             .map(|wordlist| wordlist.label.clone())
             .collect();
         assert!(ruby_labels.iter().any(|label| label.ends_with("ruby.txt")));
-        assert!(ruby_labels
-            .iter()
-            .any(|label| label.ends_with("english.txt")));
+        assert!(
+            ruby_labels
+                .iter()
+                .any(|label| label.ends_with("english.txt"))
+        );
         let mut unique = ruby_labels.clone();
         unique.sort();
         unique.dedup();

@@ -552,10 +552,11 @@ impl<'a> LineTokenizer<'a> {
     /// maximal, so every offset inside it shares the same end; the last one is
     /// kept so each word of a long identifier does not scan the rest again.
     fn key_run(&mut self, offset: usize) -> KeyRun {
-        if let Some(run) = self.key_run {
-            if run.start <= offset && offset < run.chars_end {
-                return run;
-            }
+        if let Some(run) = self.key_run
+            && run.start <= offset
+            && offset < run.chars_end
+        {
+            return run;
         }
         let limit = self.bytes.len();
         let mut chars_end = offset;

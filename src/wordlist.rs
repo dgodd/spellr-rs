@@ -134,10 +134,10 @@ impl Wordlist {
                 .get_or_init(|| self.read().map(|bytes| Arc::new(Flat::from_bytes(bytes))))
                 .clone(),
             Cache::Project(lock) => {
-                if let Ok(read) = lock.read() {
-                    if let Some(flat) = read.as_ref() {
-                        return Some(flat.clone());
-                    }
+                if let Ok(read) = lock.read()
+                    && let Some(flat) = read.as_ref()
+                {
+                    return Some(flat.clone());
                 }
                 let loaded = self.read().map(|bytes| Arc::new(Flat::from_bytes(bytes)));
                 if let Ok(mut write) = lock.write() {
@@ -157,10 +157,10 @@ impl Wordlist {
     }
 
     pub fn includes_normalized(&self, term: &str) -> bool {
-        if let Ok(cache) = self.membership.read() {
-            if let Some(answer) = cache.get(term) {
-                return *answer;
-            }
+        if let Ok(cache) = self.membership.read()
+            && let Some(answer) = cache.get(term)
+        {
+            return *answer;
         }
         let answer = self.flat().map(|flat| flat.includes(term)).unwrap_or(false);
         if let Ok(mut cache) = self.membership.write() {
@@ -194,10 +194,10 @@ impl Wordlist {
             text.push('\n');
         }
         std::fs::write(path, &text)?;
-        if let Cache::Project(lock) = &self.cache {
-            if let Ok(mut write) = lock.write() {
-                *write = Some(Arc::new(Flat::from_bytes(Cow::Owned(text.into_bytes()))));
-            }
+        if let Cache::Project(lock) = &self.cache
+            && let Ok(mut write) = lock.write()
+        {
+            *write = Some(Arc::new(Flat::from_bytes(Cow::Owned(text.into_bytes()))));
         }
         Ok(())
     }

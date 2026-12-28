@@ -4,7 +4,7 @@ use crate::check;
 use crate::config::Config;
 use crate::file_list;
 use crate::paths::resolve_config_path;
-use crate::report::{build, red, write_stderr, write_stdout, ReporterKind};
+use crate::report::{ReporterKind, build, red, write_stderr, write_stdout};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
