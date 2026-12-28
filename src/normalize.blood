@@ -46,7 +46,7 @@ pub fn normalize(term: str) -> str {
     if already_normalized(term) {
         return term.clone()
     }
-    let trimmed: view str = spellr.text.trim(term)
+    let trimmed: view str = spellr.text.strip(term)
     let result: str = ""
     for c in trimmed.chars() {
         let unit: u32 = c

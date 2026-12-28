@@ -1,3 +1,32 @@
+# Unreleased
+
+Differences from Ruby that 0.20.6 and 0.21.0 shared, found by fuzzing
+against `ruby exe/spellr` and fixed to match it:
+
+- Tell a word's case with Unicode classes, so `Acafé` is capitalised and
+  corrected to `Café`; autocorrect no longer loops forever on text such as
+  `AMLEaféΣ`, where an ASCII-only test made two fixes undo each other. A
+  capitalised suggestion takes the title case of its first letter (`ǅ`,
+  `Ss`), as `String#capitalize` does
+- End a url, a key or a hex number at a character that Ruby's
+  `[[:alnum:]]` or `[[:alpha:]]` rejects, such as `‘` or `²`, rather than at
+  any non-ASCII byte, and backtrack to the longest match those lookaheads
+  accept, as the regexes do (`0xfa1g`, a key before `-ﬁle`, a `data:` url)
+- Apply the `(?![[:alnum:]])` lookahead to `data:` urls only, not to the
+  SendGrid, Hyperwallet, GTM and SHA keys; require a media type in a
+  `data:` url; take `0x` hex in lower case only
+- Backtrack into the last apostrophe group of an upper-case word, so
+  `OS'XMLHttp` yields `OS'XML`
+- Scan the text right after `spellr:enable` as a term before any skip, as
+  Ruby's tokenizer does
+- Strip only ASCII whitespace from a reported line, as `String#strip` does,
+  keeping a leading or trailing no-break space
+- Rank suggestions with the damerau-levenshtein 1.3.3 and jaro_winkler 1.7.1
+  gems' own arithmetic: the gem's crossed transposition test, early stop
+  and argument order, matched on 40,000 random pairs, Jaro-Winkler bit for
+  bit
+- Resolve the binaries `bench/bench.py` is given, which run from each corpus
+
 # v0.21.0
 
 - Rewrite the port in Blood 0.0.24 (std only, no packages) in place of

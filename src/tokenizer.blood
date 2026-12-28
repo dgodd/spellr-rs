@@ -141,13 +141,23 @@ priv fn LineTokenizer.advance_chars(mut t: LineTokenizer, bytes: [u8], count: u6
 /// true; false when this step skipped something instead. Call until `eos`.
 pub fn LineTokenizer.next_term(mut t: LineTokenizer, line: str, nb: spellr.key_tuner.NaiveBayes, mut cx: Context) -> bool {
     let bytes: [u8] = line
-    if t.skip_nonwords_and_flags(line, bytes, nb, mut cx) {
+    if t.skip_nonwords(line, bytes, nb, mut cx) {
+        return false
+    }
+    // Ruby's `skip_and_track_enable` returns `@disabled = false`, which is
+    // falsy, so after `spellr:enable` the disable check still runs and then
+    // the text that follows is scanned as a term with no skips first.
+    let enabled = t.skip_and_track_enable(bytes, mut cx)
+    if t.skip_and_track_disable(bytes, mut cx) {
         return false
     }
     let char_start = t.char_index()
     let count = if t.ascii { spellr.term.scan_bytes(bytes, t.byte_pos) } else { spellr.term.scan_chars(t.chars.view_of(), char_start) }
     if count == 0 {
-        if t.byte_pos < bytes.len() {
+        // Without a term Ruby stays put, and the skips apply next time; only
+        // just after `spellr:enable` can that happen, as the skips cover
+        // every other character a term cannot start with.
+        if !enabled && t.byte_pos < bytes.len() {
             t.advance_chars(bytes, 1)
         }
         return false
@@ -165,16 +175,6 @@ pub fn LineTokenizer.next_term(mut t: LineTokenizer, line: str, nb: spellr.key_t
 
 priv fn LineTokenizer.current_byte(t: LineTokenizer, bytes: [u8]) -> u8 {
     if t.byte_pos >= bytes.len() { 0 } else { bytes[t.byte_pos] }
-}
-
-priv fn LineTokenizer.skip_nonwords_and_flags(mut t: LineTokenizer, line: str, bytes: [u8], nb: spellr.key_tuner.NaiveBayes, mut cx: Context) -> bool {
-    if t.skip_nonwords(line, bytes, nb, mut cx) {
-        return true
-    }
-    if t.skip_and_track_enable(bytes, mut cx) {
-        return true
-    }
-    t.skip_and_track_disable(bytes, mut cx)
 }
 
 priv fn LineTokenizer.skip_nonwords(mut t: LineTokenizer, line: str, bytes: [u8], nb: spellr.key_tuner.NaiveBayes, mut cx: Context) -> bool {
@@ -264,8 +264,9 @@ priv fn LineTokenizer.skip_hex(mut t: LineTokenizer, bytes: [u8]) -> bool {
     if offset + 2 > limit {
         return false
     }
-    let second = bytes[offset + 1]
-    if second != 'x' && second != 'X' {
+    // `0x\h+(?![[:alpha:]])`: the `x` is lower case only, and `\h+`
+    // backtracks to before a digit when a letter follows the run.
+    if bytes[offset] != '0' || bytes[offset + 1] != 'x' {
         return false
     }
     let index = offset + 2
@@ -273,7 +274,10 @@ priv fn LineTokenizer.skip_hex(mut t: LineTokenizer, bytes: [u8]) -> bool {
     while index < limit && std.text.is_ascii_hexdigit(bytes[index]) {
         index += 1
     }
-    if index == start || next_is_letter(bytes, index) {
+    while index > start && next_is_letter(bytes, index) {
+        index -= 1
+    }
+    if index == start {
         return false
     }
     t.byte_pos = index
@@ -357,9 +361,6 @@ priv fn LineTokenizer.skip_key_pattern(mut t: LineTokenizer, bytes: [u8]) -> boo
     let .Some(finish) = key_pattern_end(bytes, offset, limit) else {
         return false
     }
-    if next_is_alnum(bytes, finish) {
-        return false
-    }
     t.byte_pos = finish
     true
 }
@@ -432,7 +433,8 @@ priv fn data_url_end(bytes: [u8], offset: u64, limit: u64) -> Option<u64> {
     if comma >= limit || bytes[comma] != ',' {
         return .None
     }
-    if comma - index < 7 || !spellr.url.literal_at(bytes, comma - 7, ";base64") {
+    // `[a-z/;0-9\-]+;base64,`: at least one media character.
+    if comma - index < 8 || !spellr.url.literal_at(bytes, comma - 7, ";base64") {
         return .None
     }
     let cursor = comma + 1
@@ -443,26 +445,59 @@ priv fn data_url_end(bytes: [u8], offset: u64, limit: u64) -> Option<u64> {
     if cursor == start {
         return .None
     }
+    let chars_end = cursor
     while cursor < limit && bytes[cursor] == '=' {
         cursor += 1
     }
-    .Some(cursor)
+    // `[A-Za-z0-9+/]+=*(?![[:alnum:]])`
+    backtrack_alnum(bytes, start, chars_end, cursor)
 }
 
+/// Whether the character at `index` is in `[[:alpha:]]`, for a
+/// `(?![[:alpha:]])` lookahead.
 priv fn next_is_letter(bytes: [u8], index: u64) -> bool {
     if index >= bytes.len() {
         return false
     }
     let byte = bytes[index]
-    byte >= 128 || std.text.is_ascii_alpha(byte)
+    if byte < 128 {
+        return std.text.is_ascii_alpha(byte)
+    }
+    spellr.unicode.is_alphabetic(spellr.unicode.char_at(bytes, index))
 }
 
+/// Whether the character at `index` is in `[[:alnum:]]`, for a
+/// `(?![[:alnum:]])` lookahead.
 priv fn next_is_alnum(bytes: [u8], index: u64) -> bool {
     if index >= bytes.len() {
         return false
     }
     let byte = bytes[index]
-    byte >= 128 || std.text.is_ascii_alnum(byte)
+    if byte < 128 {
+        return std.text.is_ascii_alnum(byte)
+    }
+    spellr.unicode.is_alnum(spellr.unicode.char_at(bytes, index))
+}
+
+/// The longest end in `(start, finish]` of a run of `chars_end - start`
+/// characters and `finish - chars_end` `=`s that a `(?![[:alnum:]])`
+/// lookahead accepts, backtracking as the regex does: into the `=`s, then
+/// to before a character of the run that is not alphanumeric.
+priv fn backtrack_alnum(bytes: [u8], start: u64, chars_end: u64, finish: u64) -> Option<u64> {
+    if !next_is_alnum(bytes, finish) {
+        return .Some(finish)
+    }
+    if finish > chars_end {
+        return .Some(finish - 1)
+    }
+    let end = chars_end - 1
+    while end > start {
+        if !std.text.is_ascii_alnum(bytes[end]) {
+            return .Some(end)
+        }
+        end -= 1
+    }
+    .None
 }
 
 priv fn LineTokenizer.skip_key_heuristically(mut t: LineTokenizer, line: str, bytes: [u8], nb: spellr.key_tuner.NaiveBayes, mut cx: Context) -> bool {
@@ -479,13 +514,17 @@ priv fn LineTokenizer.skip_key_heuristically(mut t: LineTokenizer, line: str, by
         return false
     }
     t.key_run(bytes, offset)
-    let finish = t.run_finish
-    let length = finish - offset
-    if length < cx.key_minimum_length {
+    // Both shapes `three_chunk` accepts need a digit.
+    if !t.run_has_digit {
         return false
     }
-    // Both shapes `three_chunk` accepts need a digit.
-    if !t.run_has_digit || !three_chunk(bytes, offset, finish) || next_is_alnum(bytes, finish) {
+    // POSSIBLE_KEY_RE ends `[A-Za-z0-9+/\-_]*=*(?![[:alnum:]])`, so the
+    // candidate is the longest prefix of the run the lookahead accepts.
+    let .Some(finish) = backtrack_alnum(bytes, offset, t.run_chars_end, t.run_finish) else {
+        return false
+    }
+    let length = finish - offset
+    if length < cx.key_minimum_length || !three_chunk(bytes, offset, std.num.min(finish, t.run_chars_end)) {
         return false
     }
     if length > KEY_MAX_LENGTH {

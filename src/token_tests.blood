@@ -1,0 +1,24 @@
+namespace spellr.token
+
+// Expected values from Ruby's `Token#case_method` and `String#send`.
+test "case follows Ruby's Unicode classes" {
+    let cases: Vec<Vec<str>> = [
+        ["word", "café", "café"],
+        ["WORD", "café", "CAFÉ"],
+        ["Word", "café", "Café"],
+        ["Acafé", "café", "Café"],
+        ["ÉCOLE", "straße", "STRASSE"],
+        ["École", "\u{1c6}emal", "\u{1c5}emal"],
+        ["Straße", "\u{fb01}le", "File"],
+        ["wOrd", "word", "word"],
+        ["don't", "dont", "dont"],
+        ["\u{1c5}emal", "\u{1c6}emal", "\u{1c6}emal"],
+        ["\u{1c4}", "\u{1c6}", "\u{1c4}"],
+    ]
+    for c in cases {
+        assert apply_case(c[0], c[1]) == c[2]
+    }
+    assert case_method("") is .Itself
+    assert case_method("Acafé") is .Capitalize
+    assert case_method("\u{1c5}emal") is .Itself
+}

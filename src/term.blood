@@ -58,26 +58,38 @@ priv fn scan_title(chars: [u32], start: u64) -> u64 {
     apostrophe_groups(chars, index, true)
 }
 
+/// `[[:upper:]]+(?:['’][[:upper:]]+(?<!['’][Ss]))*` and then
+/// `(?:(?![[:lower:]])|(?=s(?![[:lower:]])))`, backtracking as Ruby's regex
+/// does when the lookahead fails: the last group loses a letter (which is
+/// then followed by an upper-case one), or else the whole group goes, or
+/// with no group the run loses a letter.
 priv fn scan_upper(chars: [u32], start: u64) -> u64 {
     let index = start
     while index < chars.len() && upper(chars[index]) {
         index += 1
     }
     let run_end = index
-    index = apostrophe_groups(chars, index, false)
-    if index < chars.len() && lower(chars[index]) {
-        let plural = chars[index] == 's' && (index + 1 >= chars.len() || !lower(chars[index + 1]))
-        if !plural {
-            if index == run_end {
-                if index - start > 1 {
-                    index -= 1
-                }
-            } else {
-                index = run_end
+    let end = apostrophe_groups(chars, run_end, false)
+    if end >= chars.len() || !lower(chars[end]) {
+        return end
+    }
+    if chars[end] == 's' && (end + 1 >= chars.len() || !lower(chars[end + 1])) {
+        return end
+    }
+    if end > run_end {
+        let last = run_end
+        for i in run_end..end {
+            if apostrophe(chars[i]) {
+                last = i
             }
         }
+        let kept = end - 1 - (last + 1)
+        if kept >= 2 || (kept == 1 && chars[last + 1] != 'S') {
+            return end - 1
+        }
+        return last
     }
-    index
+    if run_end - start > 1 { run_end - 1 } else { run_end }
 }
 
 priv fn scan_other(chars: [u32], start: u64) -> u64 {
@@ -156,26 +168,34 @@ priv fn scan_title_bytes(text: [u8], start: u64) -> u64 {
     apostrophe_groups_bytes(text, index, true)
 }
 
+/// `scan_upper` for ASCII text.
 priv fn scan_upper_bytes(text: [u8], start: u64) -> u64 {
     let index = start
     while index < text.len() && upper_byte(text[index]) {
         index += 1
     }
     let run_end = index
-    index = apostrophe_groups_bytes(text, index, false)
-    if index < text.len() && lower_byte(text[index]) {
-        let plural = text[index] == 's' && (index + 1 >= text.len() || !lower_byte(text[index + 1]))
-        if !plural {
-            if index == run_end {
-                if index - start > 1 {
-                    index -= 1
-                }
-            } else {
-                index = run_end
+    let end = apostrophe_groups_bytes(text, run_end, false)
+    if end >= text.len() || !lower_byte(text[end]) {
+        return end
+    }
+    if text[end] == 's' && (end + 1 >= text.len() || !lower_byte(text[end + 1])) {
+        return end
+    }
+    if end > run_end {
+        let last = run_end
+        for i in run_end..end {
+            if text[i] == '\'' {
+                last = i
             }
         }
+        let kept = end - 1 - (last + 1)
+        if kept >= 2 || (kept == 1 && text[last + 1] != 'S') {
+            return end - 1
+        }
+        return last
     }
-    index
+    if run_end - start > 1 { run_end - 1 } else { run_end }
 }
 
 priv fn apostrophe_groups_bytes(text: [u8], from: u64, lower_case: bool) -> u64 {

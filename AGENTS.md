@@ -74,10 +74,11 @@ data/spellr/key_tuner/data.yml   <- ../spellr/lib/spellr/key_tuner/data.yml
 
 ## Behaviour contract
 
-Output, exit codes and edited files must match the Rust 0.20.6 release
-except where it differed from Ruby (`ruby ../spellr/exe/spellr`); the
-known differences, now fixed, are in `CHANGELOG.md`. Diff stdout, stderr
-and exit codes for:
+Output, exit codes and edited files must match the Ruby original, `ruby
+../spellr/exe/spellr`. The Rust 0.20.6 release is a convenient fast
+reference, but it differs from Ruby where `CHANGELOG.md` lists fixes; check
+anything it disagrees on against Ruby. Diff stdout, stderr and exit codes
+for:
 
 - `--quiet`, normal, `--wordlist`, `--autocorrect` (stdout and the edited
   files), `--interactive` through a pty, `--dry-run`, `--help`,
@@ -86,6 +87,19 @@ and exit codes for:
 - the Ruby repository (`../spellr`), this repository, and a fixture with
   URLs, hex, keys, apostrophes, non-ASCII words, CRLF, invalid UTF-8,
   symlinks, shebangs, nested `.gitignore`s and disable blocks.
+
+Ruby's default is `--parallel`, which orders output by finishing time and
+can fix a symlinked file twice; compare sorted lines, or Ruby's
+`--no-parallel`. Fuzzing random mixes of words, urls, keys, hex, escapes,
+non-ASCII letters and disable comments against Ruby (each run under a
+timeout) found most of the fixes in the changelog's latest section; it is worth repeating
+after a tokenizer or suggestion change. Take expected values for tests
+from Ruby itself (`Spellr::LineTokenizer`, `TERM_RE`, the gems).
+
+Known gaps: Ruby's normaliser applies NFC (`unicode_normalize`) and Blood's
+std has no normaliser, so a term whose letters include combining marks
+(Hangul jamo, some Arabic and Indic sequences) can differ in `--wordlist`
+output and project wordlist lookups.
 
 Useful quirks that are easy to break:
 
@@ -110,6 +124,25 @@ Useful quirks that are easy to break:
   case-insensitively as a whole word on a `#!` first line.
 - A word added interactively is learnt by `Memo.learn` and kept in
   `Report.added` for suggestions, so it is known for the rest of the run.
+- Ruby's character classes are Unicode: `[[:upper:]]`/`[[:lower:]]` are the
+  `Uppercase`/`Lowercase` properties (`spellr.unicode.is_uppercase`), and
+  `[[:alnum:]]` is `Alphabetic` or `Nd` (`spellr.unicode.is_alnum`, not
+  std's `is_alphanumeric`). Never treat every byte from 128 up as a
+  letter; decode with `spellr.unicode.char_at`.
+- Ruby's regexes backtrack. A `(?![[:alnum:]])` or `(?![[:alpha:]])`
+  lookahead that fails makes the match shorter, not absent
+  (`backtrack_alnum`, `skip_hex`), and `UPPER_CASE_RE` gives back letters of
+  its last apostrophe group (`scan_upper`).
+- `skip_and_track_enable` is falsy in Ruby, so after `spellr:enable` the
+  disable check runs and the next text is scanned as a term with no skips.
+- A reported line is stripped of ASCII whitespace only (`spellr.text.strip`,
+  Ruby's `String#strip`); `spellr.text.trim` is Rust's Unicode trim, for the
+  git, YAML and pattern code that mirrors those tools.
+- Suggestions follow the gems' arithmetic, quirks included:
+  `distance_chars` ports damerau-levenshtein 1.3.3's C, whose crossed
+  indices read past an array (reproduced for macOS arm64, where Ruby was
+  checked), and `jaro_winkler_chars` swaps to put the shorter string first,
+  bonuses from 0.7 and rounds as an FMA.
 
 ## Blood pitfalls met here
 

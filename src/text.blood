@@ -77,3 +77,23 @@ pub fn trim_start(s: str) -> view str from { s } {
 pub fn trim_end(s: str) -> view str from { s } {
     s[0..trim_end_at(s)]
 }
+
+/// Whether `byte` is whitespace to Ruby's `String#strip`: NUL, tab, line
+/// feed, vertical tab, form feed, carriage return or space.
+priv fn ruby_space(byte: u8) -> bool {
+    byte == 0 || byte == ' ' || (byte >= 9 && byte <= 13)
+}
+
+/// Ruby's `String#strip`, which unlike `trim` keeps non-ASCII spaces such as
+/// U+00A0.
+pub fn strip(s: str) -> view str from { s } {
+    let start: u64 = 0
+    while start < s.len() && ruby_space(s.byte(start)) {
+        start += 1
+    }
+    let end = s.len()
+    while end > start && ruby_space(s.byte(end - 1)) {
+        end -= 1
+    }
+    s[start..end]
+}

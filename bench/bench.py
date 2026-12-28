@@ -104,10 +104,11 @@ def main():
         corpora.append(("synth300", str(synthetic_corpus(300))))
         corpora.append(("synth1200", str(synthetic_corpus(1200))))
 
-    implementations = [("blood", [args.spellr])]
+    # Each run's working directory is the corpus, so resolve the binaries.
+    implementations = [("blood", [str(Path(args.spellr).resolve())])]
     for entry in args.other:
         label, _, path = entry.partition("=")
-        implementations.append((label, [path]))
+        implementations.append((label, [str(Path(path).resolve())]))
     implementations.append(("ruby", ["ruby", args.ruby]))
     modes = [("serial", ["--no-parallel"]), ("parallel", ["--parallel"])]
 

@@ -50,27 +50,30 @@ pub fn Token.replace(t: Token, replacement: str) needs { std.sys.Fs } {
     t.file.insert(replacement, t.absolute_byte_offset, t.text.len())
 }
 
+/// How `text` is cased, as Ruby's `Token#case_method` tests it with the
+/// Unicode `[[:lower:]]` and `[[:upper:]]` classes: all lower case, all upper
+/// case, one upper-case letter and then lower case, or anything else.
 pub fn case_method(text: str) -> CaseMethod {
-    let bytes: [u8] = text
-    if bytes.len() == 0 {
+    if text.is_empty() {
         return .Itself
     }
     let all_lower = true
     let all_upper = true
     let rest_lower = true
-    let i: u64 = 0
-    while i < bytes.len() {
-        let byte = bytes[i]
-        if !std.text.is_ascii_lower(byte) {
-            all_lower = false
-            if i > 0 {
-                rest_lower = false
-            }
+    let first = true
+    let first_upper = false
+    for c in text.chars() {
+        let unit: u32 = c
+        let lower = spellr.unicode.is_lowercase(unit)
+        let upper = spellr.unicode.is_uppercase(unit)
+        all_lower = all_lower && lower
+        all_upper = all_upper && upper
+        if first {
+            first_upper = upper
+            first = false
+        } else {
+            rest_lower = rest_lower && lower
         }
-        if !std.text.is_ascii_upper(byte) {
-            all_upper = false
-        }
-        i += 1
     }
     if all_lower {
         return .Downcase
@@ -78,7 +81,7 @@ pub fn case_method(text: str) -> CaseMethod {
     if all_upper {
         return .Upcase
     }
-    if std.text.is_ascii_upper(bytes[0]) && rest_lower {
+    if first_upper && rest_lower {
         return .Capitalize
     }
     .Itself
@@ -100,7 +103,7 @@ pub fn apply_case(text: str, word: str) -> str {
             for c in word.chars() {
                 let unit: u32 = c
                 if first {
-                    spellr.unicode.push_upper(mut out, unit)
+                    spellr.unicode.push_title(mut out, unit)
                     first = false
                 } else {
                     std.text.push_char(mut rest, c)

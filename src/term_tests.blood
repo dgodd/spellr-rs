@@ -35,3 +35,34 @@ test "the char scanner handles non-ascii text" {
     let arabic = code_points("\u{645}\u{631}\u{62d}\u{628}\u{627}")
     assert scan_chars(arabic.view_of(), 0) == 5
 }
+
+// Match lengths from Ruby's `TERM_RE`, which backtracks into the last
+// apostrophe group of an upper-case word when a lower-case letter follows.
+test "upper-case words backtrack as Ruby's regex does" {
+    let cases: Vec<Vec<str>> = [
+        ["OS'XMLHttp", "6"],
+        ["A'B'CDe", "5"],
+        ["DON'Tx", "3"],
+        ["DON'TSx", "5"],
+        ["AB'SCd", "2"],
+        ["AB'Sx", "2"],
+        ["AB'STx", "2"],
+        ["ABC'DEs", "6"],
+        ["ABC'DEsx", "5"],
+        ["AB'CD'Ex", "5"],
+        ["X'YZab", "3"],
+        ["XY'ZZab", "4"],
+        ["HTTPServer", "4"],
+        ["ABCs", "3"],
+        ["ABCsx", "2"],
+        ["OS\u{2019}XMLHttp", "6"],
+    ]
+    for c in cases {
+        let chars = code_points(c[0])
+        assert "${scan_chars(chars.view_of(), 0)}" == c[1]
+        if !c[0].contains("\u{2019}") {
+            let bytes: [u8] = c[0]
+            assert "${scan_bytes(bytes, 0)}" == c[1]
+        }
+    }
+}

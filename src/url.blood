@@ -154,19 +154,14 @@ priv fn match_url_scheme(bytes: [u8], offset: u64, limit: u64) -> Option<u64> {
 }
 
 priv fn match_userinfo(bytes: [u8], offset: u64, limit: u64) -> u64 {
-    let index = offset
-    while index < limit && url_alnum_byte(bytes[index]) {
-        index += 1
-    }
+    let index = skip_alnum(bytes, offset, limit)
     if index == offset {
         return offset
     }
     if index + 1 < limit && bytes[index] == ':' {
         let cursor = index + 1
         let start = cursor
-        while cursor < limit && url_alnum_byte(bytes[cursor]) {
-            cursor += 1
-        }
+        cursor = skip_alnum(bytes, cursor, limit)
         if cursor > start && cursor < limit && bytes[cursor] == '@' {
             return cursor + 1
         }
@@ -202,8 +197,12 @@ priv fn match_hostname(bytes: [u8], offset: u64, limit: u64) -> Option<u64> {
 
 priv fn match_host_label(bytes: [u8], offset: u64, limit: u64) -> u64 {
     let index = offset
-    while index < limit && host_label_byte(bytes[index]) {
-        index += 1
+    while index < limit {
+        let width = char_width(bytes, index, limit, host_label_byte(bytes[index]))
+        if width == 0 {
+            break
+        }
+        index += width
     }
     index
 }
@@ -227,8 +226,9 @@ priv fn match_path(bytes: [u8], offset: u64, limit: u64) -> u64 {
     let index = offset + 1
     while index < limit {
         let byte = bytes[index]
-        if path_byte(byte) {
-            index += 1
+        let width = char_width(bytes, index, limit, path_byte(byte))
+        if width > 0 {
+            index += width
         } else if byte == '%' && percent_escape(bytes, index, limit) {
             index += 3
         } else {
@@ -260,8 +260,9 @@ priv fn match_query_part(bytes: [u8], offset: u64, limit: u64) -> u64 {
     let index = offset
     while index < limit {
         let byte = bytes[index]
-        if query_byte(byte) {
-            index += 1
+        let width = char_width(bytes, index, limit, query_byte(byte))
+        if width > 0 {
+            index += width
         } else if byte == '%' && percent_escape(bytes, index, limit) {
             index += 3
         } else {
@@ -279,8 +280,9 @@ priv fn match_fragment(bytes: [u8], offset: u64, limit: u64) -> u64 {
     let start = index
     while index < limit {
         let byte = bytes[index]
-        if fragment_byte(byte) {
-            index += 1
+        let width = char_width(bytes, index, limit, fragment_byte(byte))
+        if width > 0 {
+            index += width
         } else if byte == '%' && percent_escape(bytes, index, limit) {
             index += 3
         } else {
@@ -303,8 +305,37 @@ priv fn is_hex(byte: u8) -> bool {
     is_digit(byte) || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F')
 }
 
+/// An ASCII byte of `[[:alnum:]]`; `char_width` decides the rest.
 priv fn url_alnum_byte(byte: u8) -> bool {
-    is_digit(byte) || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte >= 128
+    is_digit(byte) || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+}
+
+/// The width of the character at `index` if the pattern takes it, else 0:
+/// `ascii` answers for an ASCII byte, and a wider character is taken when
+/// it is in `[[:alnum:]]`, the only non-ASCII class the url pattern has.
+priv fn char_width(bytes: [u8], index: u64, limit: u64, ascii: bool) -> u64 {
+    let lead = bytes[index]
+    if lead < 128 {
+        return if ascii { 1 } else { 0 }
+    }
+    let width = spellr.unicode.utf8_width(lead)
+    if width == 0 || index + width > limit {
+        return 0
+    }
+    let c = spellr.unicode.char_at(bytes, index)
+    if spellr.unicode.is_alnum(c) { width } else { 0 }
+}
+
+priv fn skip_alnum(bytes: [u8], offset: u64, limit: u64) -> u64 {
+    let index = offset
+    while index < limit {
+        let width = char_width(bytes, index, limit, url_alnum_byte(bytes[index]))
+        if width == 0 {
+            break
+        }
+        index += width
+    }
+    index
 }
 
 priv fn host_label_byte(byte: u8) -> bool {

@@ -167,3 +167,52 @@ test "the key heuristic needs a run of exactly the minimum length" {
     let digits: [u8] = "a1b2c3"
     assert !min_alpha(digits, 0, 6, 3)
 }
+
+// Expected terms from Ruby's `LineTokenizer#each_term`: its lookaheads
+// test Unicode `[[:alpha:]]` and `[[:alnum:]]`, and its regexes backtrack
+// to a shorter match a lookahead accepts.
+test "lookaheads and backtracking follow Ruby's regexes" {
+    // Stripe's documented example key, built in two pieces so secret
+    // scanners do not take this file for a leak.
+    let key: str = "sk_"
+    key.push("live_4eC39HqLyjWDarjtT1zdp7dc")
+    let cases: Vec<Vec<str>> = [
+        ["x 0xfa1gwrod", "gwrod"],
+        ["0xdeadbeef\u{2019}s"],
+        ["0Xab1 wrod", "Xab", "wrod"],
+        ["${key}\u{2019}"],
+        ["${key}-\u{fb01}le", "\u{fb01}le"],
+        ["GTM-ABC1234wrod", "wrod"],
+        ["prg-12345678-1234-1234-1234-123456789012wrod", "wrod"],
+        ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB+CAYAAAAfFcSJ\u{e9}", "CAYAAA"],
+        ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ==\u{e9}"],
+        ["https://exmaple.com/a?b=c-\u{2018}-eyJhbGciOiJIUzI1NiJ9", "Jhb", "Gci"],
+    ]
+    for c in cases {
+        let expected: Vec<str> = []
+        for i in 1..c.len() {
+            expected.push(c[i].clone())
+        }
+        assert terms_min(c[0], 3) == expected
+    }
+}
+
+// Expected terms from Ruby, where the text right after `spellr:enable` is
+// scanned as a term before any skip is tried.
+test "text right after spellr:enable is scanned as a term" {
+    let cases: Vec<Vec<str>> = [
+        ["spellr:disable x spellr:enablebac1fed", "bac", "fed"],
+        ["spellr:disable x spellr:enable#ff00aawrod", "aawrod"],
+        ["spellr:disable x spellr:enable1abcd"],
+        ["spellr:disable x spellr:enablespellr:disable wrod"],
+        ["spellr:disable spellr:enable wrod", "wrod"],
+        ["spellr:disable x spellr:enableQmFzZTY0IGVuY29kZWQgc3RyaW5n", "ZTY", "Qgc", "Rya"],
+    ]
+    for c in cases {
+        let expected: Vec<str> = []
+        for i in 1..c.len() {
+            expected.push(c[i].clone())
+        }
+        assert terms_min(c[0], 3) == expected
+    }
+}

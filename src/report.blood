@@ -212,7 +212,7 @@ pub fn Report.flush(r: Report) needs { std.sys.Stdio } {
 
 priv fn located(t: spellr.token.Token) -> str {
     let highlighted = t.highlight()
-    let trimmed: view str = spellr.text.trim(highlighted)
+    let trimmed: view str = spellr.text.strip(highlighted)
     "${aqua(t.location_text())} $trimmed"
 }
 

@@ -30,3 +30,20 @@ test "urls end where Rust's matcher ends them" {
     let host: [u8] = "whatever.com(this)"
     assert end_at(host, 0) == Option<u64>.None
 }
+
+// Expected matches from Ruby's `URL_RE`, whose `[[:alnum:]]` is Unicode
+// `Alphabetic` or `Nd`: other non-ASCII characters end a url.
+test "non-ASCII characters in urls follow [[:alnum:]]" {
+    let cases: Vec<Vec<str>> = [
+        ["https://exmaple.com/a?b=c-\u{2018}-ey", "https://exmaple.com/a?b=c-"],
+        ["https://\u{4f8b}\u{3048}.jp/\u{30d1}\u{30b9}/x", "https://\u{4f8b}\u{3048}.jp/\u{30d1}\u{30b9}/x"],
+        ["http://a.b/x\u{b2}y", "http://a.b/x"],
+        ["user@ex\u{e4}mple.com rest", "user@ex\u{e4}mple.com"],
+        ["http://a.b/\u{661}\u{662}\u{663}x", "http://a.b/\u{661}\u{662}\u{663}x"],
+        ["foo.bar/\u{24d0}b", "foo.bar/\u{24d0}b"],
+    ]
+    for c in cases {
+        let bytes: [u8] = c[0]
+        assert end_at(bytes, 0) == Option<u64>.Some(c[1].len())
+    }
+}

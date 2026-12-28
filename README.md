@@ -28,7 +28,7 @@ instead. Project `.spellr.yml` and
 
 The CLI, config merging, file selection, tokenizer, reporters, suggestion
 engine and key classifier follow the Ruby original. Verified with
-`blood test` (82 unit and end-to-end tests covering token shapes and
+`blood test` (88 unit and end-to-end tests covering token shapes and
 locations, config validation, file selection, git ignore files,
 suggestions, the key classifier, report merging, Unicode and the
 interactive commands) and by diffing stdout, stderr, exit codes and edited
@@ -44,9 +44,19 @@ files against the Rust 0.20.6 release and the Ruby original on:
 * `--wordlist` output, `--autocorrect` and `--interactive` file contents;
 * `--dry-run`, `--help`, `--version` and option and config errors.
 
-The key classifier gives bit-identical features and answers to the Rust
-release on about 300,000 candidates, and the Unicode case tables match
-Rust's `char` methods (Unicode 18) at every code point.
+Random files mixing words, urls, keys, hex, escapes, non-ASCII letters and
+disable comments were also checked against Ruby itself, for normal,
+`--wordlist` and `--autocorrect` runs: 600 fresh seeds now agree. That
+turned up differences the Rust release shared, now fixed (see
+`CHANGELOG.md`), among them an autocorrect loop that never ended. The
+suggestion distances match the Ruby gems on 40,000 random pairs, and the
+key classifier gives bit-identical answers on about 300,000 candidates.
+
+Known gap: Ruby's normaliser applies Unicode NFC and Blood's `std` has
+none, so a word built from combining marks (Hangul jamo, some Arabic and
+Indic sequences) can differ in `--wordlist` output and project wordlist
+lookups. The edit distance reproduces an out-of-bounds read in the
+damerau-levenshtein gem as it behaves on macOS arm64.
 
 File selection honours the same git ignore sources as the Ruby gem's
 `fast_ignore` 0.17: the global excludes file (`core.excludesFile`, else
