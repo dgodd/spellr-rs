@@ -23,6 +23,8 @@
   the key heuristic's chunk test for runs without a digit
 - Describe the port, its data and its benchmarks against the Ruby original
   only
+- Run the macOS CI job and build the macOS release binary on `macos-26`;
+  `macos-15` jobs were left queued without a runner
 - Refresh the README benchmarks: 25-41% faster than 0.20.3 on the Ruby
   repository and the synthetic corpora
 - Pass reporters as `&mut dyn Reporter` instead of `&mut Box<dyn Reporter>`

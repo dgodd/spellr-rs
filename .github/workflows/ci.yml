@@ -28,7 +28,7 @@ jobs:
       run: ./target/release/spellr --quiet
 
   macos:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
     - uses: actions/checkout@v7
     - name: Install Rust components
@@ -52,7 +52,7 @@ jobs:
         - os: ubuntu-latest
           target: x86_64-unknown-linux-gnu
           artifact: spellr-linux-amd64
-        - os: macos-15 # arm64; macos-15-intel would be x64
+        - os: macos-26 # arm64
           target: aarch64-apple-darwin
           artifact: spellr-macos-arm64
     runs-on: ${{ matrix.os }}
