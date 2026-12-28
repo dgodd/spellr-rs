@@ -1,4 +1,4 @@
-# Unreleased
+# v0.21.1
 
 - Pack the bundled wordlists, storing each word as the bytes it shares
   with the one before and the rest, with every 16th word whole, and search

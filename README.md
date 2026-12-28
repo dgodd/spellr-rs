@@ -1,6 +1,6 @@
 # spellr (Blood)
 
-A source-code spell checker, version 0.21.0, ported from
+A source-code spell checker, version 0.21.1, ported from
 [robotdana/spellr](https://github.com/robotdana/spellr) 0.12.0 and written
 in [Blood](https://github.com/anomalyco/blood) 0.0.24. It has **no package
 dependencies**; everything is Blood's `std`. Releases up to 0.20.6 were

@@ -235,7 +235,7 @@ given directories. Current figures are in `README.md`.
   rather than excluding files. Only generated `src/embedded_data.blood` is
   excluded, with `data/`.
 - Keep `spellr.cli.VERSION`, `package.blood` and the README version in step
-  (currently 0.21.0); an e2e test checks them and the CHANGELOG.
+  (currently 0.21.1); an e2e test checks them and the CHANGELOG.
 - After every change, update `CHANGELOG.md`, `README.md` and this file where
   the change affects them; do not leave the docs until release time.
 - `CHANGELOG.md` version headers follow the git tags.

@@ -1,7 +1,7 @@
 // The command line: parse, validate, build the reporter, run.
 namespace spellr.cli
 
-pub const VERSION: str = "0.21.0"
+pub const VERSION: str = "0.21.1"
 
 priv const HELP: str = """
     Usage: spellr [options] [files]

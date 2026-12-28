@@ -1,6 +1,6 @@
 Package {
     name: "spellr"
-    version: "0.21.0"
+    version: "0.21.1"
     entry: "spellr.main"
     toolchain: "0.0.24"
     // `main` provides std's own `FsSys`, for `std.sys.cwd`, which needs the
