@@ -1,4 +1,4 @@
-# Unreleased
+# v0.20.5
 
 - Compile the key classifier's `data.yml` into tables at build time with a
   std-only `build.rs` instead of parsing the YAML on every run, saving about
