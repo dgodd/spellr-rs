@@ -1,3 +1,23 @@
+# v0.21.0
+
+- Rewrite the port in Blood 0.0.24 (std only, no packages) in place of
+  Rust: the same CLI, output, exit codes and edited files in every mode,
+  checked against the 0.20.6 release and the Ruby original; serial and
+  parallel runs are as fast or up to 30% faster. `blood build -o
+  target/spellr` builds it, `blood test` runs 82 unit and end-to-end tests,
+  and the bundled data is generated into `src/embedded_data.blood` by
+  `blood run spellr.tools.main`
+- Treat a word added with `a` in `--interactive` as known for the rest of
+  the run, as Ruby does; 0.20.6 kept reporting it
+- Apply a language's `hashbangs` as `fast_ignore` does: only to files whose
+  name has no `.`, with the interpreter matched as a whole word in any case,
+  and never to directories; 0.20.6 also checked `.git/hooks/*.sample`
+  files as shell
+- Keep a symlinked file's link and mode when autocorrecting it, writing the
+  target in place
+- Run `blood check`, `blood lint`, `blood test` and the self-check in CI on
+  Linux and macOS, and build the release tarballs with `blood build`
+
 # v0.20.6
 
 - Move to the 2024 edition: collapse nested `if let`s into let chains,

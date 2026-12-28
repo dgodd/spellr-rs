@@ -1,0 +1,114 @@
+// A word the checker did not recognise: where it is, how to show it, and
+// how to replace it in its file.
+namespace spellr.token
+
+priv const HIGHLIGHT_RED: str = "\x1b[1;31m"
+priv const RESET: str = "\x1b[0m"
+
+/// Borrows its text, line and file from the contents being checked, so an
+/// unknown word costs no allocation unless a reporter keeps something.
+pub struct Token {
+    text: view str
+    line_text: view str
+    line_number: u64
+    char_offset: u64
+    byte_offset: u64
+    absolute_byte_offset: u64
+    file: view spellr.file.File
+}
+
+@derive(Copy)
+pub enum CaseMethod {
+    Downcase,
+    Upcase,
+    Capitalize,
+    Itself,
+}
+
+pub fn Token.normalized(t: Token) -> str {
+    let owned: str = t.text.to_owned()
+    spellr.normalize.normalize(owned)
+}
+
+pub fn Token.location_text(t: Token) -> str {
+    "${t.file.relative}:${t.line_number}:${t.char_offset}"
+}
+
+pub fn Token.highlight(t: Token) -> str {
+    let start = t.byte_offset
+    let end = start + t.text.len()
+    let out: str = ""
+    out.push(t.line_text[0..start])
+    out.push(HIGHLIGHT_RED)
+    out.push(t.line_text[start..end])
+    out.push(RESET)
+    out.push(t.line_text[end..t.line_text.len()])
+    out
+}
+
+pub fn Token.replace(t: Token, replacement: str) needs { std.sys.Fs } {
+    t.file.insert(replacement, t.absolute_byte_offset, t.text.len())
+}
+
+pub fn case_method(text: str) -> CaseMethod {
+    let bytes: [u8] = text
+    if bytes.len() == 0 {
+        return .Itself
+    }
+    let all_lower = true
+    let all_upper = true
+    let rest_lower = true
+    let i: u64 = 0
+    while i < bytes.len() {
+        let byte = bytes[i]
+        if !std.text.is_ascii_lower(byte) {
+            all_lower = false
+            if i > 0 {
+                rest_lower = false
+            }
+        }
+        if !std.text.is_ascii_upper(byte) {
+            all_upper = false
+        }
+        i += 1
+    }
+    if all_lower {
+        return .Downcase
+    }
+    if all_upper {
+        return .Upcase
+    }
+    if std.text.is_ascii_upper(bytes[0]) && rest_lower {
+        return .Capitalize
+    }
+    .Itself
+}
+
+pub fn Token.case_method(t: Token) -> CaseMethod {
+    case_method(t.text)
+}
+
+/// `word` in the case of the token: lower, upper, capitalised, or as it is.
+pub fn apply_case(text: str, word: str) -> str {
+    match case_method(text) {
+        .Downcase => spellr.unicode.lower(word),
+        .Upcase => spellr.unicode.upper(word),
+        .Capitalize => {
+            let out: str = ""
+            let first = true
+            let rest: str = ""
+            for c in word.chars() {
+                let unit: u32 = c
+                if first {
+                    spellr.unicode.push_upper(mut out, unit)
+                    first = false
+                } else {
+                    std.text.push_char(mut rest, c)
+                }
+            }
+            out.push(spellr.unicode.lower(rest))
+            out
+        }
+        .Itself => word.clone(),
+    }
+}

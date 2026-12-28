@@ -1,0 +1,51 @@
+// Where data comes from: the copies in the binary, or an external tree when
+// SPELLR_LIB names one.
+namespace spellr.library
+
+pub enum Library {
+    Embedded
+    Disk(str)
+}
+
+pub fn Library.from_env() -> Library needs { std.sys.Env } {
+    if std.sys.Env.var("SPELLR_LIB") is .Some(path) {
+        .Disk(path.clone())
+    } else {
+        .Embedded
+    }
+}
+
+/// The file's text. Embedded text is static, so this copies nothing for it.
+pub fn Library.read(lib: Library, relative: str) -> Option<str> needs { std.sys.Fs } {
+    match lib {
+        .Embedded => {
+            spellr.embedded.embedded(relative)
+        }
+        .Disk(root) => {
+            let bytes = std.sys.Fs.read(spellr.path.join(root, relative)) ?? return .None
+            .Some(std.text.from_utf8_lossy(bytes))
+        }
+    }
+}
+
+pub fn Library.exists(lib: Library, relative: str) -> bool needs { std.sys.Fs } {
+    match lib {
+        .Embedded => spellr.embedded.embedded(relative).is_some(),
+        .Disk(root) => spellr.file.is_file(spellr.path.join(root, relative)),
+    }
+}
+
+pub fn Library.is_embedded(lib: Library) -> bool {
+    lib is .Embedded
+}
+
+pub fn wordlist(name: str) -> str {
+    "wordlists/$name.txt"
+}
+
+pub fn locale_wordlist(name: str, locale: str) -> str {
+    "wordlists/$name/$locale.txt"
+}
+
+pub const DEFAULT_CONFIG: str = "spellr/default_config.yml"
+pub const CLASSIFIER_DATA: str = "spellr/key_tuner/data.yml"

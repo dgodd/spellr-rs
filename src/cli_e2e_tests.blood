@@ -1,0 +1,294 @@
+// End-to-end checks of the command line, run against the built binary:
+// `target/spellr`, or the path in SPELLR_BIN. Build it first with
+// `blood build -o target/spellr`.
+namespace spellr.cli
+
+priv struct Ran {
+    code: i64
+    out: str
+    err: str
+}
+
+priv fn binary() -> str needs { std.sys.Env } {
+    let given = std.sys.Env.var("SPELLR_BIN") ?? ""
+    if !given.is_empty() {
+        return given
+    }
+    let here = std.sys.Env.var("PWD") ?? "."
+    spellr.path.join(here, "target/spellr")
+}
+
+/// Run the binary in `directory` with a clean environment: no SPELLR_LIB,
+/// and a HOME of its own so no global git ignore file applies.
+priv fn spellr_in(directory: str, arguments: Vec<str>) -> Ran needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(binary())
+    for argument in arguments {
+        std.sys.arg(mut cmd, argument)
+    }
+    std.sys.in_dir(mut cmd, directory)
+    cmd.env = .Some(["HOME=${spellr.path.join(directory, ".home")}", "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let output = std.sys.Process.run_status(cmd)?
+    let code: i64 = match output.status {
+        .Code { code } => code.to_i64(),
+        _ => -1,
+    }
+    Ran { code, out: output.stdout, err: output.stderr }
+}
+
+priv fn write(directory: str, name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = spellr.path.join(directory, name)
+    if spellr.path.parent(path) is .Some(parent) {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    std.sys.write_text(path, body)?
+}
+
+test "version and help" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        let version = spellr_in(root, ["--version"])?
+        assert version.code == 0
+        assert version.out == "$VERSION\n"
+        let cases: Vec<Vec<str>> = [["-v"], ["-vi"], ["-v", "--version"], ["--version", "--interactive"]]
+        for arguments in cases {
+            let ran = spellr_in(root, arguments)?
+            assert ran.code == 0
+            assert ran.out == "$VERSION\n"
+        }
+        let help = spellr_in(root, ["--help"])?
+        assert help.code == 0
+        assert help.out.contains("Usage: spellr")
+    }
+}
+
+test "the version matches the changelog and the package" {
+    provide { std.sys.Host } {
+        let changelog = std.sys.Fs.read_text("CHANGELOG.md")?
+        let found = false
+        for line in changelog.lines() {
+            if line.starts_with("# v") {
+                assert line == "# v$VERSION"
+                found = true
+                break
+            }
+        }
+        assert found
+        let package = std.sys.Fs.read_text("package.blood")?
+        assert package.contains("version: \"$VERSION\"")
+    }
+}
+
+test "known words pass and misspellings are reported" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        write(root, "clean.txt", "The quick brown fox jumps over the lazy dog.\n")?
+        write(root, "typo.txt", "teh mispelled wrod\n")?
+        let clean = spellr_in(root, ["--quiet", "clean.txt"])?
+        assert clean.code == 0
+        assert clean.out.is_empty()
+        let typo = spellr_in(root, ["typo.txt"])?
+        assert typo.code == 1
+        assert typo.out.contains("teh")
+        assert typo.out.contains("mispelled")
+    }
+}
+
+test "wordlist mode prints normalized words" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        write(root, "typo.txt", "Teh Mispelled\n")?
+        let ran = spellr_in(root, ["--wordlist", "typo.txt"])?
+        assert ran.code == 1
+        assert ran.out == "mispelled\nteh\n"
+    }
+}
+
+test "dry run lists every file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        write(root, "a.txt", "hello\n")?
+        write(root, "b.txt", "hello\n")?
+        let ran = spellr_in(root, ["--dry-run"])?
+        assert ran.code == 0
+        assert ran.out == "a.txt\nb.txt\n"
+    }
+}
+
+test "autocorrect fixes what it can and leaves the rest" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        write(root, "typo.txt", "wrod\n")?
+        write(root, "odd.txt", "qwzxqwzx\n")?
+        let fixed = spellr_in(root, ["--autocorrect", "typo.txt"])?
+        assert fixed.code == 0
+        assert std.sys.Fs.read_text(spellr.path.join(root, "typo.txt"))? == "word\n"
+        let unfixable = spellr_in(root, ["--autocorrect", "odd.txt"])?
+        assert unfixable.code == 1
+        assert unfixable.out.contains("qwzxqwzx")
+        assert std.sys.Fs.read_text(spellr.path.join(root, "odd.txt"))? == "qwzxqwzx\n"
+    }
+}
+
+test "autocorrect writes through a symlink and keeps it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        write(root, "sub/typo.txt", "wrod\n")?
+        std.sys.Fs.symlink("sub/typo.txt", spellr.path.join(root, "link.txt"))?
+        let ran = spellr_in(root, ["--autocorrect", "link.txt"])?
+        assert ran.code == 0
+        assert std.sys.Fs.lstat(spellr.path.join(root, "link.txt"))?.kind is .Symlink
+        assert std.sys.Fs.read_text(spellr.path.join(root, "sub/typo.txt"))? == "word\n"
+    }
+}
+
+test "disable blocks span lines" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        write(root, "a.txt", "spellr:disable\nwrod\nspellr:enable\n")?
+        let ran = spellr_in(root, ["--quiet", "a.txt"])?
+        assert ran.code == 0
+    }
+}
+
+test "configuration errors" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        let missing = spellr_in(root, ["--config", "missing.yml"])?
+        assert missing.code == 1
+        assert missing.out.is_empty()
+        assert missing.err.contains("not found or not readable")
+        let cases: Vec<Vec<str>> = [["--interactive", "--parallel"], ["--parallel", "--interactive"]]
+        for arguments in cases {
+            let ran = spellr_in(root, arguments)?
+            assert ran.code == 1
+            assert ran.err.contains("--interactive is incompatible with --parallel")
+        }
+        let unknown = spellr_in(root, ["--nope"])?
+        assert unknown.code == 1
+        assert unknown.out.is_empty()
+        assert unknown.err.contains("invalid option: --nope")
+        let no_argument = spellr_in(root, ["-c"])?
+        assert no_argument.code == 1
+        assert no_argument.err.contains("missing argument: -c")
+        write(root, ".spellr.yml", "languages:\n  ruby: {}\n  russian: {}\n")?
+        let conflict = spellr_in(root, [])?
+        assert conflict.code == 1
+        assert conflict.out.is_empty()
+        assert conflict.err.contains("ruby & russian share the same language key (r)")
+    }
+}
+
+test "parallel and serial report the same" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        for index in 0..70 {
+            write(root, "f$index.txt", "teh wrod\n")?
+        }
+        let modes: Vec<Vec<str>> = [[], ["--wordlist"]]
+        for mode in modes {
+            let parallel = spellr_in(root, mode)?
+            let serial_args: Vec<str> = mode.clone()
+            serial_args.push("--no-parallel")
+            let serial = spellr_in(root, serial_args)?
+            assert parallel.code == serial.code
+            assert parallel.out == serial.out
+            assert parallel.err == serial.err
+        }
+    }
+}
+
+test "unreadable files are skipped" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        std.sys.Fs.write(spellr.path.join(root, "invalid.txt"), [0xff, 0xfe, 0x00])?
+        write(root, "typo.txt", "wrod\n")?
+        std.sys.Fs.make_dir_all(spellr.path.join(root, "target"))?
+        std.sys.Fs.symlink(spellr.path.join(root, "target"), spellr.path.join(root, "dir-link"))?
+        std.sys.Fs.symlink(spellr.path.join(root, "missing"), spellr.path.join(root, "dead-link"))?
+        let ran = spellr_in(root, ["--wordlist"])?
+        assert ran.code == 1
+        assert ran.err.contains("Skipped unreadable file:")
+        assert ran.err.contains("invalid.txt")
+        assert ran.err.contains("dir-link")
+        assert ran.err.contains("dead-link")
+        assert ran.out.contains("wrod")
+    }
+}
+
+test "double dash treats the rest as files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        write(root, "--quiet", "wrod\n")?
+        let ran = spellr_in(root, ["--", "--quiet"])?
+        assert ran.code == 1
+        assert ran.out.contains("--quiet")
+        assert ran.out.contains("wrod")
+    }
+}
+
+test "config can be given in several forms" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        write(root, "custom.yml", "word_minimum_length: 2\n")?
+        write(root, "words.txt", "qx zq\n")?
+        let cases: Vec<Vec<str>> = [["-c", "custom.yml", "words.txt"], ["-ccustom.yml", "words.txt"], ["--config=custom.yml", "words.txt"]]
+        for arguments in cases {
+            let ran = spellr_in(root, arguments)?
+            assert ran.code == 1
+            assert ran.out.contains("qx")
+        }
+    }
+}
+
+test "languages apply by extension and hashbang" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        let body = "\"string\".casecmp \"STRING\"\n"
+        write(root, "test.rb", body)?
+        write(root, "test_env_ruby", "#!/usr/bin/env ruby\n$body")?
+        write(root, "test_bin_ruby", "#!/bin/ruby\n$body")?
+        write(root, "test_dotted.ruby", "#!/usr/bin/env ruby\n$body")?
+        write(root, "test_control.txt", body)?
+        write(root, "test_control_no_ext", body)?
+        write(root, "empty_no_ext", "")?
+        let ran = spellr_in(root, [])?
+        assert ran.code == 1
+        for ruby_file in ["test.rb:", "test_env_ruby:", "test_bin_ruby:"] {
+            assert !ran.out.contains(ruby_file)
+        }
+        // FastIgnore applies a hashbang only to a file without an extension.
+        for text_file in ["test_control.txt:", "test_control_no_ext:", "test_dotted.ruby:"] {
+            assert ran.out.contains(text_file)
+        }
+        assert ran.err.contains("7 files checked")
+        assert ran.err.contains("5 errors found")
+    }
+}

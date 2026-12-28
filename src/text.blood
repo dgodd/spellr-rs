@@ -1,0 +1,79 @@
+// Text helpers shared by the modules, matching the Rust standard library
+// functions the original used.
+namespace spellr.text
+
+/// The Unicode `White_Space` property, which Rust's `char::is_whitespace`
+/// and `str::trim` use.
+pub fn is_whitespace(c: u32) -> bool {
+    if c < 128 {
+        return c == ' ' || (c >= 9 && c <= 13)
+    }
+    c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+/// The byte offset after leading whitespace.
+pub fn trim_start_at(s: str) -> u64 {
+    let at: u64 = 0
+    while at < s.len() {
+        let b = s.byte(at)
+        if b < 128 {
+            if !is_whitespace(b.to_u32()) {
+                return at
+            }
+            at += 1
+        } else {
+            let d = std.text.decode_char(s, at)
+            if !is_whitespace(d.c) {
+                return at
+            }
+            at += d.len
+        }
+    }
+    at
+}
+
+/// The byte offset before trailing whitespace.
+pub fn trim_end_at(s: str) -> u64 {
+    let end = s.len()
+    while end > 0 {
+        let b = s.byte(end - 1)
+        if b < 128 {
+            if !is_whitespace(b.to_u32()) {
+                return end
+            }
+            end -= 1
+        } else {
+            // Step back to the start of the character.
+            let start = end - 1
+            while start > 0 && (s.byte(start) & 0xC0) == 0x80 {
+                start -= 1
+            }
+            let d = std.text.decode_char(s, start)
+            if !is_whitespace(d.c) {
+                return end
+            }
+            end = start
+        }
+    }
+    end
+}
+
+/// Rust's `str::trim`.
+pub fn trim(s: str) -> view str from { s } {
+    let start = trim_start_at(s)
+    if start == s.len() {
+        return s[0..0]
+    }
+    let end = trim_end_at(s)
+    s[start..end]
+}
+
+/// Rust's `str::trim_start`.
+pub fn trim_start(s: str) -> view str from { s } {
+    s[trim_start_at(s)..]
+}
+
+/// Rust's `str::trim_end`.
+pub fn trim_end(s: str) -> view str from { s } {
+    s[0..trim_end_at(s)]
+}

@@ -1,0 +1,33 @@
+namespace spellr.path
+
+priv fn parent_text(p: str) -> str {
+    if parent(p) is .Some(v) { v.to_owned() } else { "<none>" }
+}
+
+test "join, parent and file name follow Rust's Path" {
+    assert join("a", "b") == "a/b"
+    assert join("a/", "b") == "a/b"
+    assert join("a", "/b") == "/b"
+    assert parent_text("/a/b") == "/a"
+    assert parent_text("/a") == "/"
+    assert parent_text("a") == ""
+    assert parent_text("a/b/") == "a"
+    assert parent_text("/") == "<none>"
+    assert parent_text("") == "<none>"
+    assert file_name("a/b.rb") == "b.rb"
+    assert file_name("a/b/") == "b"
+}
+
+test "starts_with compares whole components" {
+    assert starts_with("/a/bc", "/a")
+    assert !starts_with("/a/bc", "/a/b")
+    assert starts_with("/a//b/", "/a/b")
+    assert normalized("/a//b/./c/") == "/a/b/c"
+}
+
+test "relative paths" {
+    assert relative_path("/r/a/b", "/r") == "a/b"
+    assert relative_path("/r/a/b", "/r/") == "a/b"
+    assert relative_path("/r", "/r") == "."
+    assert relative_path("/x/a", "/r") == "/x/a"
+}

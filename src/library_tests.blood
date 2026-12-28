@@ -1,0 +1,15 @@
+namespace spellr.library
+
+test "the embedded data matches data/" {
+    provide { std.sys.Host } {
+        let names: Vec<str> = []
+        spellr.tools.collect("data", "", mut names)?
+        assert names.len() > 10
+        for name in names {
+            let on_disk = std.sys.Fs.read_text(spellr.path.join("data", name))?
+            // Regenerate with `blood run spellr.tools.main` when this fails.
+            assert spellr.embedded.embedded(name) == Option<str>.Some(on_disk)
+        }
+        assert spellr.embedded.embedded("missing.txt") is .None
+    }
+}

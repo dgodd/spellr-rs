@@ -1,0 +1,268 @@
+// The git ignore rules the Ruby gem's file walker (fast_ignore 0.17.4)
+// honours: the global excludes file, .git/info/exclude, the root .gitignore
+// and every nested .gitignore, each scoped to its own directory. Later rules
+// win, so a nested file can override the root one.
+namespace spellr.gitignore
+
+priv const MAX_INCLUDE_NESTING: u32 = 10
+
+pub struct GitIgnore {
+    root: str
+    rules: spellr.pattern.PatternSet
+    /// Directories whose .gitignore has been read, as normalised paths.
+    loaded: Set<str>
+}
+
+/// The environment, as a function of a variable name, so tests can fake it.
+pub struct Env {
+    pub vars: Vec<(str, str)>
+}
+
+pub fn Env.get(e: Env, name: str) -> Option<str> {
+    for pair in e.vars {
+        if pair.0 == name {
+            if pair.1.is_empty() {
+                return .None
+            }
+            return .Some(pair.1.clone())
+        }
+    }
+    .None
+}
+
+pub fn Env.host() -> Env needs { std.sys.Env } {
+    let vars: Vec<(str, str)> = []
+    for name in ["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM"] {
+        if std.sys.Env.var(name) is .Some(value) {
+            vars.push((name.clone(), value.clone()))
+        }
+    }
+    Env { vars }
+}
+
+pub fn GitIgnore.new(root: str) -> GitIgnore needs { std.sys.Env, std.sys.Fs } {
+    let gitignore = GitIgnore { root: root.clone(), rules: spellr.pattern.PatternSet.empty(), loaded: Set.new() }
+    if global_excludes_path(root, Env.host()) is .Some(global) {
+        gitignore.add_file(global, "")
+    }
+    gitignore.add_file(spellr.path.join(root, ".git/info/exclude"), "")
+    gitignore.add_file(spellr.path.join(root, ".gitignore"), "")
+    gitignore.loaded.insert(spellr.path.normalized(root))
+    gitignore
+}
+
+/// Reads `directory/.gitignore` once, scoped to that directory.
+pub fn GitIgnore.load_directory(mut g: GitIgnore, directory: str) needs { std.sys.Fs } {
+    if !spellr.path.starts_with(directory, g.root) {
+        return
+    }
+    if !g.loaded.insert(spellr.path.normalized(directory)) {
+        return
+    }
+    let base = spellr.path.relative_path(directory, g.root)
+    g.add_file(spellr.path.join(directory, ".gitignore"), base)
+}
+
+/// Reads the .gitignore of every directory between the root and `path`,
+/// for a file named on the command line rather than found by walking.
+pub fn GitIgnore.load_ancestors(mut g: GitIgnore, path: str) needs { std.sys.Fs } {
+    let directories: Vec<str> = []
+    let current: str = path.clone()
+    loop {
+        let .Some(parent) = spellr.path.parent(current) else {
+            break
+        }
+        let owned: str = parent.to_owned()
+        if !spellr.path.starts_with(owned, g.root) {
+            break
+        }
+        directories.push(owned.clone())
+        current = owned
+    }
+    directories.reverse()
+    for directory in directories {
+        g.load_directory(directory)
+    }
+}
+
+pub fn GitIgnore.ignores(g: GitIgnore, relative: str, directory: bool) -> bool {
+    g.rules.ignores(relative, directory, .None)
+}
+
+priv fn GitIgnore.add_file(mut g: GitIgnore, path: str, base: str) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return
+    for line in text.lines() {
+        let stripped: view str = spellr.text.trim(line)
+        if stripped.is_empty() || stripped.starts_with("#") {
+            continue
+        }
+        let owned: str = stripped.to_owned()
+        g.rules.add_within(owned, base)
+    }
+}
+
+priv fn ascii_lower(s: str) -> str {
+    std.text.ascii_lower_str(s)
+}
+
+/// The global excludes file: `core.excludesFile` from the repository, global,
+/// user or system git config, the first that sets it, else
+/// `$XDG_CONFIG_HOME/git/ignore`. An empty setting means none.
+pub fn global_excludes_path(root: str, env: Env) -> Option<str> needs { std.sys.Fs } {
+    let home = env.get("HOME")
+    let config_home: Option<str> = if env.get("XDG_CONFIG_HOME") is .Some(xdg) {
+        .Some(xdg.clone())
+    } else if home is .Some(h) {
+        .Some(spellr.path.join(h, ".config"))
+    } else {
+        .None
+    }
+
+    let configs: Vec<str> = [spellr.path.join(root, ".git/config")]
+    if env.get("GIT_CONFIG_GLOBAL") is .Some(global) {
+        configs.push(expand_path(global, root, home))
+    } else {
+        if home is .Some(h) {
+            configs.push(spellr.path.join(h, ".gitconfig"))
+        }
+        if config_home is .Some(c) {
+            configs.push(spellr.path.join(c, "git/config"))
+        }
+    }
+    let no_system = if env.get("GIT_CONFIG_NOSYSTEM") is .Some(value) {
+        let lower = ascii_lower(value)
+        lower == "yes" || lower == "on" || lower == "true" || lower == "1"
+    } else {
+        false
+    }
+    if !no_system {
+        let system = env.get("GIT_CONFIG_SYSTEM") ?? "/usr/local/etc/gitconfig"
+        configs.push(expand_path(system, root, home))
+    }
+
+    for config in configs {
+        if config_excludes_file(config, home, 1) is .Some(value) {
+            let trimmed: str = spellr.text.trim(value).to_owned()
+            if trimmed.is_empty() {
+                return .None
+            }
+            return .Some(expand_path(trimmed, root, home))
+        }
+    }
+    if config_home is .Some(c) {
+        .Some(spellr.path.join(c, "git/ignore"))
+    } else {
+        .None
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Section {
+    Core
+    Include
+    Other
+}
+
+/// The last `core.excludesFile` a git config file sets, following
+/// `[include] path`. Conditional `[includeIf]` sections are not followed.
+priv fn config_excludes_file(path: str, home: Option<str>, nesting: u32) -> Option<str> needs { std.sys.Fs } {
+    if nesting >= MAX_INCLUDE_NESTING {
+        return .None
+    }
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    let directory: str = if spellr.path.parent(path) is .Some(p) { p.to_owned() } else { "/" }
+    let section = Section.Other
+    let value: Option<str> = .None
+    for raw in text.lines() {
+        let line: str = spellr.text.trim(raw).to_owned()
+        if line.starts_with("[") {
+            let end = line.find("]") ?? continue
+            let header = ascii_lower(spellr.text.trim(line[1..end]).to_owned())
+            section = if header == "core" { Section.Core } else if header == "include" { Section.Include } else { Section.Other }
+            line = spellr.text.trim(line[end + 1..]).to_owned()
+        }
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") {
+            continue
+        }
+        let equals = line.find("=") ?? continue
+        let key = ascii_lower(spellr.text.trim(line[0..equals]).to_owned())
+        let rest: str = line[equals + 1..].clone()
+        if section == Section.Core && key == "excludesfile" {
+            value = .Some(config_value(rest))
+        } else if section == Section.Include && key == "path" {
+            let included = expand_path(config_value(rest), directory, home)
+            if config_excludes_file(included, home, nesting + 1) is .Some(found) {
+                value = .Some(found.clone())
+            }
+        }
+    }
+    value
+}
+
+/// A git config value: quotes removed, escapes applied, and a trailing
+/// `#` or `;` comment outside quotes dropped.
+pub fn config_value(raw: str) -> str {
+    let value = std.bytes.Bytes.new()
+    let quoted = false
+    let text: view str = spellr.text.trim(raw)
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '\\' {
+            if i + 1 >= text.len() {
+                break
+            }
+            let next = text.byte(i + 1)
+            if next == 'n' {
+                value.push_byte('\n')
+            } else if next == 't' {
+                value.push_byte('\t')
+            } else if next == 'b' {
+                // Remove the last character pushed.
+                let bytes = value.view_of()
+                let cut = bytes.len()
+                if cut > 0 {
+                    cut -= 1
+                    while cut > 0 && (bytes[cut] & 0xC0) == 0x80 {
+                        cut -= 1
+                    }
+                }
+                value.truncate(cut)
+            } else {
+                let width = std.text.decode_char(text, i + 1).len
+                value.push_bytes(text[i + 1..i + 1 + width])
+                i += 1 + width
+                continue
+            }
+            i += 2
+            continue
+        }
+        if c == '"' {
+            quoted = !quoted
+        } else if (c == '#' || c == ';') && !quoted {
+            break
+        } else {
+            value.push_byte(c)
+        }
+        i += 1
+    }
+    let result = std.bytes.Bytes.into_str(move value) ?? ""
+    if quoted {
+        result
+    } else {
+        spellr.text.trim_end(result).to_owned()
+    }
+}
+
+pub fn expand_path(path: str, base: str, home: Option<str>) -> str {
+    if home is .Some(h) {
+        if path == "~" {
+            return h.clone()
+        }
+        if path.starts_with("~/") {
+            let rest: str = path[2..].clone()
+            return spellr.path.join(h, rest)
+        }
+    }
+    spellr.path.join(base, path)
+}

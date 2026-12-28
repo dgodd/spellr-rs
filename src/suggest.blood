@@ -1,0 +1,286 @@
+// Did-you-mean suggestions: rank the dictionary by Jaro-Winkler similarity,
+// then narrow by edit distance.
+namespace spellr.suggest
+
+priv const LONG_TERM_SIMILARITY: f64 = 0.834
+priv const SHORT_TERM_SIMILARITY: f64 = 0.77
+
+priv struct Suggestion {
+    word: str
+    similarity: f64
+    /// The edit distance, once computed; -1 before.
+    distance: i64
+}
+
+pub fn code_points(text: str, mut out: Vec<u32>) {
+    out.clear()
+    for c in text.chars() {
+        let unit: u32 = c
+        out.push(unit)
+    }
+}
+
+/// Up to `limit` suggestions for `text`, from the words of `lists[indexes]`
+/// and the `extra` words, in the case of `text`.
+pub fn suggestions(text: str, lists: Vec<spellr.wordlist.Wordlist>, indexes: Vec<u64>, extra: Vec<str>, limit: u64) -> Vec<str> {
+    let owned: str = text.clone()
+    let term = spellr.normalize.normalize(owned)
+    let term_chars: Vec<u32> = []
+    code_points(term, mut term_chars)
+    let threshold = if term_chars.len() > 4 { LONG_TERM_SIMILARITY } else { SHORT_TERM_SIMILARITY }
+
+    let candidates: Vec<Suggestion> = []
+    let seen: Set<str> = Set.new()
+    let word_chars: Vec<u32> = []
+    for index in indexes {
+        let words: view str = lists[index].text
+        let at: u64 = 0
+        while at < words.len() {
+            let start = at
+            let stop = std.bytes.find_byte(words, at, words.len(), '\n')
+            at = stop + 1
+            let end = stop
+            while end > start && words.byte(end - 1) == '\r' {
+                end -= 1
+            }
+            if end == start {
+                continue
+            }
+            let word: view str = words[start..end]
+            consider(word, term, term_chars, threshold, mut word_chars, mut seen, mut candidates)
+        }
+    }
+    for word in extra {
+        consider(word, term, term_chars, threshold, mut word_chars, mut seen, mut candidates)
+    }
+
+    candidates.sort_by { a, b => order(a, b) }
+    let reduced = reduce_suggestions(mut candidates, term_chars, limit)
+    let result: Vec<str> = []
+    for suggestion in reduced {
+        result.push(spellr.token.apply_case(text, suggestion.word))
+    }
+    result
+}
+
+priv fn consider(word: view str, term: str, term_chars: Vec<u32>, threshold: f64, mut word_chars: Vec<u32>, mut seen: Set<str>, mut candidates: Vec<Suggestion>) {
+    let score = if std.bytes.cmp(word, term) is .Equal {
+        1.0
+    } else {
+        code_points(word, mut word_chars)
+        jaro_winkler_chars(word_chars, term_chars)
+    }
+    if score < threshold || seen.contains_str(word) {
+        return
+    }
+    let owned: str = word.to_owned()
+    seen.insert(owned.clone())
+    candidates.push(Suggestion { word: owned, similarity: score, distance: -1 })
+}
+
+/// Most similar first, then by word; incomparable scores tie.
+priv fn order(a: Suggestion, b: Suggestion) -> Ordering {
+    if b.similarity > a.similarity {
+        return .Greater
+    }
+    if b.similarity < a.similarity {
+        return .Less
+    }
+    std.bytes.cmp(a.word, b.word)
+}
+
+priv fn reduce_suggestions(mut suggestions: Vec<Suggestion>, term: Vec<u32>, limit: u64) -> Vec<Suggestion> {
+    let candidates = reduce_to_mistypes(mut suggestions, term, limit)
+    if candidates.is_empty() {
+        candidates = reduce_to_misspells(mut suggestions, term, limit)
+    }
+    if candidates.len() <= 1 {
+        return candidates
+    }
+    let threshold = candidates[0].similarity * 0.98
+    let result: Vec<Suggestion> = []
+    for suggestion in candidates {
+        if suggestion.similarity > threshold {
+            result.push(suggestion.clone())
+        }
+    }
+    result
+}
+
+priv fn cached_distance(mut suggestion: Suggestion, term: Vec<u32>) -> u64 {
+    if suggestion.distance >= 0 {
+        return suggestion.distance.to_u64()
+    }
+    let chars: Vec<u32> = []
+    code_points(suggestion.word, mut chars)
+    let value = distance_chars(chars, term)
+    suggestion.distance = value.to_i64()
+    value
+}
+
+priv fn reduce_to_mistypes(mut suggestions: Vec<Suggestion>, term: Vec<u32>, limit: u64) -> Vec<Suggestion> {
+    let length = term.len()
+    let below = if length > 0 { length - 1 } else { 0 }
+    let threshold = std.f64.ceil(below.to_f64() * 0.25).to_u64()
+    let result: Vec<Suggestion> = []
+    let i: u64 = 0
+    while i < suggestions.len() {
+        if result.len() >= limit {
+            break
+        }
+        let distance = cached_distance(mut suggestions[i], term)
+        if distance <= threshold {
+            result.push(suggestions[i].clone())
+        }
+        i += 1
+    }
+    result
+}
+
+priv fn reduce_to_misspells(mut suggestions: Vec<Suggestion>, term: Vec<u32>, limit: u64) -> Vec<Suggestion> {
+    let result: Vec<Suggestion> = []
+    let i: u64 = 0
+    while i < suggestions.len() {
+        if result.len() >= limit {
+            break
+        }
+        let length = std.num.min(term.len(), std.text.char_count(suggestions[i].word))
+        let distance = cached_distance(mut suggestions[i], term)
+        if length > 0 && distance < length - 1 {
+            result.push(suggestions[i].clone())
+        }
+        i += 1
+    }
+    result
+}
+
+pub fn jaro_winkler_chars(a: Vec<u32>, b: Vec<u32>) -> f64 {
+    let a_size = a.len()
+    let b_size = b.len()
+    if a_size == 0 || b_size == 0 {
+        return 0.0
+    }
+    let longest = std.num.max(a_size, b_size)
+    let window = if longest / 2 > 0 { longest / 2 - 1 } else { 0 }
+    let a_matched: Vec<bool> = std.Vec.filled(a_size, false)
+    let b_matched: Vec<bool> = std.Vec.filled(b_size, false)
+
+    let matches: u64 = 0
+    let i: u64 = 0
+    while i < a_size {
+        let start = if i > window { i - window } else { 0 }
+        let stop = std.num.min(i + window + 1, b_size)
+        let j = start
+        while j < stop {
+            if !b_matched[j] && a[i] == b[j] {
+                a_matched[i] = true
+                b_matched[j] = true
+                matches += 1
+                break
+            }
+            j += 1
+        }
+        i += 1
+    }
+    if matches == 0 {
+        return 0.0
+    }
+
+    let transpositions: u64 = 0
+    let k: u64 = 0
+    i = 0
+    while i < a_size {
+        if a_matched[i] {
+            while k < b_size && !b_matched[k] {
+                k += 1
+            }
+            if k < b_size && a[i] != b[k] {
+                transpositions += 1
+            }
+            k += 1
+        }
+        i += 1
+    }
+    transpositions = transpositions / 2
+
+    let m = matches.to_f64()
+    let jaro = (m / a_size.to_f64() + m / b_size.to_f64() + (m - transpositions.to_f64()) / m) / 3.0
+    if jaro <= 0.7 {
+        return jaro
+    }
+    let prefix: u64 = 0
+    let limit = std.num.min(std.num.min(a_size, b_size), 4)
+    while prefix < limit && a[prefix] == b[prefix] {
+        prefix += 1
+    }
+    jaro + prefix.to_f64() * 0.1 * (1.0 - jaro)
+}
+
+/// Damerau-Levenshtein distance with adjacent transpositions.
+pub fn distance_chars(a: Vec<u32>, b: Vec<u32>) -> u64 {
+    let a_size = a.len()
+    let b_size = b.len()
+    if a_size == b_size {
+        let same = true
+        let i: u64 = 0
+        while i < a_size {
+            if a[i] != b[i] {
+                same = false
+                break
+            }
+            i += 1
+        }
+        if same {
+            return 0
+        }
+    }
+    if a_size == 0 {
+        return b_size
+    }
+    if b_size == 0 {
+        return a_size
+    }
+    let max_distance = a_size + b_size
+    let width = b_size + 2
+    // table[i][j] is table[i * width + j].
+    let table: Vec<u64> = std.Vec.filled((a_size + 2) * width, 0)
+    table[0] = max_distance
+    let i: u64 = 0
+    while i <= a_size {
+        table[(i + 1) * width] = max_distance
+        table[(i + 1) * width + 1] = i
+        i += 1
+    }
+    let j: u64 = 0
+    while j <= b_size {
+        table[j + 1] = max_distance
+        table[width + j + 1] = j
+        j += 1
+    }
+
+    let last: Map<u32, u64> = Map.new()
+    i = 1
+    while i <= a_size {
+        let db: u64 = 0
+        j = 1
+        while j <= b_size {
+            let k: u64 = if last.get_view(b[j - 1]) is .Some(found) { found.to_owned() } else { 0 }
+            let l = db
+            let cost: u64 = if a[i - 1] == b[j - 1] { 1 } else { 0 }
+            let cost_value: u64 = 1 - cost
+            if cost == 1 {
+                db = j
+            }
+            let best = table[i * width + j] + cost_value
+            best = std.num.min(best, table[(i + 1) * width + j] + 1)
+            best = std.num.min(best, table[i * width + j + 1] + 1)
+            let transposition = table[k * width + l] + (i - k - 1) + 1 + (j - l - 1)
+            best = std.num.min(best, transposition)
+            table[(i + 1) * width + j + 1] = best
+            j += 1
+        }
+        last.insert(a[i - 1], i)
+        i += 1
+    }
+    table[(a_size + 1) * width + b_size + 1]
+}

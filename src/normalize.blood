@@ -1,0 +1,60 @@
+// How a term is compared with a wordlist: trimmed, lower-cased, and the
+// typographic apostrophe folded onto the ASCII one.
+namespace spellr.normalize
+
+/// Whether `term` is already its own normal form, so it can be used as is.
+pub fn already_normalized(term: str) -> bool {
+    let n = term.len()
+    if n == 0 {
+        return false
+    }
+    let first = term.byte(0)
+    let last = term.byte(n - 1)
+    if first <= 32 || last <= 32 || first >= 128 || last >= 128 {
+        return false
+    }
+    let index: u64 = 0
+    while index < n {
+        let byte = term.byte(index)
+        if byte >= 'A' && byte <= 'Z' {
+            return false
+        }
+        if byte == 0xE2 && index + 2 < n && term.byte(index + 1) == 0x80 && term.byte(index + 2) == 0x99 {
+            return false
+        }
+        index += 1
+    }
+    true
+}
+
+/// Rust's `char::to_lowercase`, pushed onto `out`.
+pub fn push_lower(mut out: str, c: u32) {
+    if c < 128 {
+        let b = c.to_u8()
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+        return
+    }
+    if c == 0x130 {
+        // LATIN CAPITAL LETTER I WITH DOT ABOVE lowers to two characters.
+        out.push("i\u{307}")
+        return
+    }
+    std.text.push_char(mut out, std.text.lower_char(std.text.Char(c)))
+}
+
+pub fn normalize(term: str) -> str {
+    if already_normalized(term) {
+        return term.clone()
+    }
+    let trimmed: view str = spellr.text.trim(term)
+    let result: str = ""
+    for c in trimmed.chars() {
+        let unit: u32 = c
+        if unit == 0x2019 {
+            result.push("'")
+        } else {
+            push_lower(mut result, unit)
+        }
+    }
+    result
+}

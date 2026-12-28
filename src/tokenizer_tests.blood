@@ -1,0 +1,169 @@
+namespace spellr.tokenizer
+
+priv struct Found {
+    text: str
+    line_number: u64
+    char_offset: u64
+    byte_offset: u64
+    absolute: u64
+}
+
+priv fn found_with(text: str, word_minimum_length: u64) -> Vec<Found> {
+    let data: str = spellr.embedded.embedded(spellr.library.CLASSIFIER_DATA) ?? ""
+    let nb = spellr.key_tuner.NaiveBayes.from_text(data, 5)
+    let cx = Context { word_minimum_length, key_minimum_length: 6, key_cache: Map.new(), disabled: false }
+    let t = LineTokenizer.new()
+    let result: Vec<Found> = []
+    let bytes: [u8] = text
+    let line_start: u64 = 0
+    let line_number: u64 = 1
+    while line_start < bytes.len() {
+        let newline = std.bytes.find_byte(bytes, line_start, bytes.len(), '\n')
+        let line_end = if newline < bytes.len() { newline + 1 } else { bytes.len() }
+        let line: view str = text[line_start..line_end]
+        if !line_disabled(line) {
+            t.reset(line, true)
+            while !t.eos(line) {
+                if !t.next_term(line, nb, mut cx) || cx.disabled {
+                    continue
+                }
+                let start = t.term_start()
+                result.push(Found { text: line[start..t.term_end()].clone(), line_number, char_offset: t.char_offset(start), byte_offset: start, absolute: line_start + start })
+            }
+        }
+        line_start = line_end
+        line_number += 1
+    }
+    result
+}
+
+priv fn terms_min(text: str, minimum: u64) -> Vec<str> {
+    let result: Vec<str> = []
+    for f in found_with(text, minimum) {
+        result.push(f.text.clone())
+    }
+    result
+}
+
+priv fn terms(text: str) -> Vec<str> {
+    terms_min(text, 3)
+}
+
+priv fn coordinates(text: str) -> Vec<(u64, u64)> {
+    let result: Vec<(u64, u64)> = []
+    for f in found_with(text, 3) {
+        result.push((f.line_number, f.char_offset))
+    }
+    result
+}
+
+test "splits words and skips short alphabet runs" {
+    assert terms("This line") == ["This", "line"]
+    assert terms("Spellr::Line") == ["Spellr", "Line"]
+    assert terms("name a'la google") == ["name", "google"]
+    assert terms("ab'out A'LA") == ["out"]
+    assert terms("a'la caf\u{e9}") == ["caf\u{e9}"]
+    assert terms("aren't") == ["aren't"]
+    assert terms("to be or not to be") == ["not"]
+    assert terms_min("to be or not to be", 2) == ["to", "be", "or", "not", "to", "be"]
+}
+
+test "excludes urls" {
+    assert terms("click here https://google.com") == ["click", "here"]
+    assert terms("[link](ftp://example.org)") == ["link"]
+    assert terms("Dave <dave@example.com>") == ["Dave"]
+    assert terms("read this http://google.com, and this http://apple.com") == ["read", "this", "and", "this"]
+    assert terms("query https://the-google.com?query-string=whatever%2Bthing") == ["query"]
+    assert terms("query https://the-google.com/?query-string=whatever%2Bthing") == ["query"]
+    assert terms("https://external.xx.fbcdn.net/safe_image.php").is_empty()
+    assert terms("https://www.in-ulm.de/~mascheck/various/shebang").is_empty()
+    assert terms("whatever.com/whatever").is_empty()
+    assert terms("whatever.com(this)") == ["whatever", "com", "this"]
+    assert terms("whatever.co.nz(this)") == ["whatever", "this"]
+    assert terms("localhost:80/whatever").is_empty()
+    assert terms("127.0.0.1:80/whatever").is_empty()
+    assert terms("click here //google.com") == ["click", "here"]
+    assert terms("this//that") == ["this", "that"]
+    assert terms("href=\"mailto:robot@dana.sh\"") == ["href"]
+    assert terms("send here: robot@dana.sh") == ["send", "here"]
+}
+
+test "excludes hex, numbers, escapes and keys" {
+    assert terms("#bac 0xfed").is_empty()
+    assert terms("bac1fed").is_empty()
+    assert terms("#background") == ["background"]
+    assert terms("color: #fee; background: #fad") == ["color", "background"]
+    assert terms("3.14 100 4,000").is_empty()
+    assert terms("1+1 1/2 10>4 15-10").is_empty()
+    assert terms("http://www.the4wd.com").is_empty()
+    assert terms("search%5Baccount_type") == ["search", "account", "type"]
+    assert terms("<a style=\"background: red\">") == ["style", "background", "red"]
+    assert terms("\\never \\rate /\\Atheist\\Seat/ \\there") == ["ever", "ate", "theist", "eat", "here"]
+    assert terms("\\033[0mother \\e[36;1meat") == ["other", "eat"]
+    assert terms("a0bcdefA12g2ABhAibCjA0DEFGjkHIJlKLmMnNOopqR1r012Ss").is_empty()
+    assert terms("AB/abcABCa0abAaABC0bAaABaABC").is_empty()
+    let key: str = "SG."
+    for _ in 0..11 {
+        key.push("A0")
+    }
+    key.push(".")
+    for _ in 0..14 {
+        key.push("a0A")
+    }
+    key.push("a")
+    assert terms(key).is_empty()
+    assert terms("xy1xy2xy3").is_empty()
+    let long: str = ""
+    for _ in 0..41 {
+        long.push("long1")
+    }
+    assert terms(long).is_empty()
+}
+
+test "handles apostrophes, separators and case" {
+    assert terms("Didn't shouldn't could've o'clock") == ["Didn't", "shouldn't", "could've", "o'clock"]
+    assert terms("\"Didn't\" 'shouldn't' <could've> 'o'clock'") == ["Didn't", "shouldn't", "could've", "o'clock"]
+    assert terms("do's and don't's") == ["and", "don't"]
+    assert terms("DO'S AND DON'T'S") == ["AND", "DON'T"]
+    assert terms("TheThing's") == ["The", "Thing"]
+    assert terms("DVD's and URI's") == ["DVD", "and", "URI"]
+    assert terms("DVDs and URIs") == ["DVD", "and", "URI"]
+    assert terms("this_that_the_other") == ["this", "that", "the", "other"]
+    assert terms("SCREAMING_SNAKE_CASE") == ["SCREAMING", "SNAKE", "CASE"]
+    assert terms("align-items:center") == ["align", "items", "center"]
+    assert terms("CAPS-WITH-DASHES") == ["CAPS", "WITH", "DASHES"]
+    assert terms("CamelCase littleBig") == ["Camel", "Case", "little", "Big"]
+    assert terms("HTTParty GoogleAPI") == ["HTT", "Party", "Google", "API"]
+    assert terms("MAssetUploader") == ["Asset", "Uploader"]
+}
+
+test "disable flags" {
+    assert terms("this spellr:disable and spellr:enable that") == ["this", "that"]
+    assert terms("this\nspellr:disable\nand\nspellr:enable\nthat") == ["this", "that"]
+    assert terms("this spellr:disable-line and that").is_empty()
+    assert terms("spellr:disable-line this and that").is_empty()
+    assert terms("this and that spellr:disable-line").is_empty()
+    assert terms("this and that\nthen spellr:disable-line another\nfinally") == ["this", "and", "that", "finally"]
+}
+
+test "tracks positions, including in multibyte text" {
+    assert coordinates("first line\nsecond line") == [(1, 0), (1, 6), (2, 0), (2, 7)]
+    assert coordinates("first line\n\nsecond line") == [(1, 0), (1, 6), (3, 0), (3, 7)]
+    assert coordinates("first line\r\nsecond line") == [(1, 0), (1, 6), (2, 0), (2, 7)]
+    let found = found_with("first line\n  second line\n\u{1f937}\u{1f3fc}\u{200d}\u{2640}\u{fe0f} \u{1f1f3}\u{1f1ff} char vs byte\ncaf\u{e9}", 3)
+    assert found.len() == 7
+    assert (found[0].line_number, found[0].char_offset, found[0].byte_offset, found[0].absolute) == (1, 0, 0, 0)
+    assert (found[1].line_number, found[1].char_offset, found[1].byte_offset) == (1, 6, 6)
+    assert (found[2].line_number, found[2].char_offset, found[2].absolute) == (2, 2, 13)
+    assert (found[4].line_number, found[4].char_offset, found[4].byte_offset, found[4].absolute) == (3, 9, 27, 52)
+    assert (found[5].line_number, found[5].char_offset, found[5].byte_offset, found[5].absolute) == (3, 17, 35, 60)
+    assert (found[6].line_number, found[6].char_offset, found[6].byte_offset, found[6].absolute) == (4, 0, 0, 65)
+    assert found[6].text == "caf\u{e9}"
+}
+
+test "the key heuristic needs a run of exactly the minimum length" {
+    let e2: [u8] = "e2mmap"
+    assert min_alpha(e2, 0, 6, 3)
+    let digits: [u8] = "a1b2c3"
+    assert !min_alpha(digits, 0, 6, 3)
+}

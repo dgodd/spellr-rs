@@ -1,0 +1,190 @@
+// Run the tokenizer over the files and hand each unknown word to the
+// reporter, serially or across a small pool of forked workers.
+namespace spellr.check
+
+pub const MAX_WORKERS: u64 = 4
+pub const MIN_PARALLEL_FILES: u64 = 64
+
+/// What one worker keeps between files: wordlist membership and key
+/// answers so far, and the tokenizer's buffers.
+pub struct Worker {
+    memo: spellr.wordlist.Memo
+    cx: spellr.tokenizer.Context
+    tokenizer: spellr.tokenizer.LineTokenizer
+}
+
+pub fn Worker.new(c: spellr.config.Config) -> Worker {
+    Worker {
+        memo: spellr.wordlist.Memo.new(c.wordlists.len())
+        cx: spellr.tokenizer.Context.new(c)
+        tokenizer: spellr.tokenizer.LineTokenizer.new()
+    }
+}
+
+pub fn run(files: Vec<spellr.file.File>, c: spellr.config.Config, mut r: spellr.report.Report) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let nb = spellr.key_tuner.NaiveBayes.load(c.library, c.key_heuristic_weight)
+    let parallel = c.parallel && files.len() >= MIN_PARALLEL_FILES && !(r.kind is .Interactive) && std.tasks.Tasks.width() > 1
+    if parallel {
+        run_parallel(files, c, nb, mut r)
+    } else {
+        let w = Worker.new(c)
+        for file in files {
+            check_one(file, c, nb, mut w, mut r)
+            if r.quit {
+                return
+            }
+        }
+    }
+    r.finish()
+}
+
+/// Each worker takes file indexes from a shared counter and returns a
+/// report per file; the reports are merged in file order, so the output is
+/// the same as a serial run.
+priv fn run_parallel(files: Vec<spellr.file.File>, c: spellr.config.Config, nb: spellr.key_tuner.NaiveBayes, mut r: spellr.report.Report) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let next = std.sync.Atomic.new(0u64)
+    let kind = r.kind
+    let batches: Vec<Vec<(u64, spellr.report.Report)>> = scope {
+        let a = fork { work(files, c, nb, next, kind) }
+        let b = fork { work(files, c, nb, next, kind) }
+        let d = fork { work(files, c, nb, next, kind) }
+        let e = fork { work(files, c, nb, next, kind) }
+        [std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b), std.tasks.Task.join_ok(move d), std.tasks.Task.join_ok(move e)]
+    }
+    let collected: Vec<Option<spellr.report.Report>> = []
+    for _ in 0..files.len() {
+        collected.push(.None)
+    }
+    for batch in move batches {
+        for item in move batch {
+            let (index, report) = move item
+            collected[index] = .Some(move report)
+        }
+    }
+    for slot in collected {
+        if slot is .Some(report) {
+            r.merge(report)
+        }
+    }
+}
+
+priv fn work(files: Vec<spellr.file.File>, c: spellr.config.Config, nb: spellr.key_tuner.NaiveBayes, next: std.sync.Atomic<u64>, kind: spellr.report.Kind) -> Vec<(u64, spellr.report.Report)> needs { std.sys.Fs, std.sys.Stdio } {
+    let reports: Vec<(u64, spellr.report.Report)> = []
+    let w = Worker.new(c)
+    loop {
+        let index = next.fetch_add(1, .Relaxed)
+        if index >= files.len() {
+            break
+        }
+        let report = spellr.report.Report.new(kind)
+        check_one(files[index], c, nb, mut w, mut report)
+        reports.push((index, move report))
+    }
+    reports
+}
+
+/// The file's text, if it is a regular file (after links) holding UTF-8.
+priv fn file_content(file: spellr.file.File) -> Option<str> needs { std.sys.Fs } {
+    if !spellr.file.is_file(file.path) {
+        return .None
+    }
+    let bytes = std.sys.Fs.read(file.path) ?? return .None
+    let text = std.text.from_utf8(bytes) ?? return .None
+    .Some(text)
+}
+
+pub fn check_one(file: spellr.file.File, c: spellr.config.Config, nb: spellr.key_tuner.NaiveBayes, mut w: Worker, mut r: spellr.report.Report) needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(content) = file_content(file) else {
+        r.warn("Skipped unreadable file: ${spellr.report.aqua(file.relative)}")
+        return
+    }
+    let first_line = spellr.file.first_line_of(content)
+    let start: u64 = 1
+    let restarted = false
+    loop {
+        let restart = if restarted {
+            let again: str = file.read() ?? ""
+            tokenize(file, again, first_line, start, c, nb, mut w, mut r)
+        } else {
+            tokenize(file, content, first_line, start, c, nb, mut w, mut r)
+        }
+        let .Some(line) = restart else {
+            break
+        }
+        if r.quit {
+            return
+        }
+        start = line
+        restarted = true
+    }
+    r.counts.checked += 1
+}
+
+/// Check `text` from line `start_line`; a line number to restart from when
+/// the reporter changed the file.
+priv fn tokenize(file: spellr.file.File, text: str, first_line: str, start_line: u64, c: spellr.config.Config, nb: spellr.key_tuner.NaiveBayes, mut w: Worker, mut r: spellr.report.Report) -> Option<u64> needs { std.sys.Fs, std.sys.Stdio } {
+    let wordlists = c.wordlists_for(file.relative, .Some(first_line.clone()))
+    r.begin_file(wordlists.clone())
+    w.cx.disabled = false
+    let bytes: [u8] = text
+    let line_start: u64 = 0
+    let line_number: u64 = 1
+    while line_start < bytes.len() {
+        let newline = std.bytes.find_byte(bytes, line_start, bytes.len(), '\n')
+        let line_end = if newline < bytes.len() { newline + 1 } else { bytes.len() }
+        let line: view str = text[line_start..line_end]
+        if line_number >= start_line && !spellr.tokenizer.line_disabled(line) {
+            w.tokenizer.reset(line, true)
+            while !w.tokenizer.eos(line) {
+                if !w.tokenizer.next_term(line, nb, mut w.cx) {
+                    continue
+                }
+                if w.cx.disabled {
+                    continue
+                }
+                let term_start = w.tokenizer.term_start()
+                let term: view str = line[term_start..w.tokenizer.term_end()]
+                if known(term, c, wordlists, mut w.memo) {
+                    continue
+                }
+                let token = spellr.token.Token {
+                    text: term
+                    line_text: line
+                    line_number
+                    char_offset: w.tokenizer.char_offset(term_start)
+                    byte_offset: term_start
+                    absolute_byte_offset: line_start + term_start
+                    file
+                }
+                if r.call(token, c, mut w.memo) is .Some(restart) {
+                    return .Some(restart)
+                }
+                if r.quit {
+                    return .None
+                }
+                r.exit_code = 1
+            }
+        }
+        line_start = line_end
+        line_number += 1
+    }
+    .None
+}
+
+priv fn known(term: view str, c: spellr.config.Config, wordlists: Vec<u64>, mut memo: spellr.wordlist.Memo) -> bool {
+    if spellr.normalize.already_normalized(term) {
+        return includes_any(term, c, wordlists, mut memo)
+    }
+    let owned: str = term.to_owned()
+    let normalized = spellr.normalize.normalize(owned)
+    includes_any(normalized, c, wordlists, mut memo)
+}
+
+priv fn includes_any(term: view str, c: spellr.config.Config, wordlists: Vec<u64>, mut memo: spellr.wordlist.Memo) -> bool {
+    for index in wordlists {
+        if memo.includes(c.wordlists, index, term) {
+            return true
+        }
+    }
+    false
+}

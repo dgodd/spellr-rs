@@ -1,0 +1,98 @@
+namespace spellr.config
+
+priv fn names_of(c: Config) -> Vec<str> {
+    let names: Vec<str> = []
+    for language in c.languages {
+        names.push(language.name.clone())
+    }
+    names
+}
+
+test "bundled defaults load" {
+    provide { std.sys.Host } {
+        let c = Config.load("/tmp/spellr-blood-no-such-dir", .None)
+        let names = names_of(c)
+        assert names.contains("english")
+        assert names.contains("ruby")
+        assert c.excludes.contains(".git/")
+        assert c.word_minimum_length == 3
+        assert c.key_minimum_length == 6
+    }
+}
+
+test "project values override and merge with the defaults" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-config")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(spellr.path.join(dir.path(), ".spellr.yml"), "word_minimum_length: 2\nincludes:\n  - '*.*'\nexcludes:\n  - '*.rb'\nlanguages:\n  french: {}\n")?
+        let c = Config.load(dir.path(), .None)
+        assert c.word_minimum_length == 2
+        assert c.includes.contains("*.*")
+        assert c.excludes.contains("*.rb")
+        let names = names_of(c)
+        assert names.contains("french")
+        assert names.contains("english")
+    }
+}
+
+priv fn errors_for(body: str, interactive: bool, tty: bool, parallel: bool) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("spellr-config")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    std.sys.write_text(spellr.path.join(dir.path(), ".spellr.yml"), body)?
+    let c = Config.load(dir.path(), .None)
+    c.parallel = parallel
+    c.validation_errors(if interactive { Option<bool>.Some(tty) } else { .None })
+}
+
+test "rejects conflicting implicit keys" {
+    provide { std.sys.Host } {
+        let errors = errors_for("languages:\n  ruby: {}\n  russian: {}\n", false, true, true)?
+        assert errors.contains("Config error: ruby & russian share the same language key (r). Please define one to be different with `key:`")
+    }
+}
+
+test "rejects conflicting explicit keys" {
+    provide { std.sys.Host } {
+        let errors = errors_for("languages:\n  english: {}\n  spanish:\n    key: e\n", false, true, true)?
+        assert errors.contains("Config error: english & spanish share the same language key (e). Please define one to be different with `key:`")
+    }
+}
+
+test "rejects multi-character keys" {
+    provide { std.sys.Host } {
+        let errors = errors_for("languages:\n  english:\n    key: en\n  ruby:\n    key: ru\n", false, true, true)?
+        assert errors == ["Config error: english defines a key that is too long (en). Please change it to be a single character", "Config error: ruby defines a key that is too long (ru). Please change it to be a single character"]
+    }
+}
+
+test "interactive cannot combine with parallel or a pipe" {
+    provide { std.sys.Host } {
+        assert errors_for("", true, true, true)? == ["CLI error: --interactive is incompatible with --parallel"]
+        assert errors_for("", true, false, false)? == ["CLI error: --interactive is unavailable in a non-interactive terminal"]
+    }
+}
+
+test "wordlists for a file are unique and biggest first" {
+    provide { std.sys.Host } {
+        let c = Config.load("/tmp/spellr-blood-no-such-dir", .None)
+        let ruby = c.wordlists_for("example.rb", .None)
+        let labels: Vec<str> = []
+        for index in ruby {
+            labels.push(c.wordlists[index].label.clone())
+        }
+        assert labels.contains("wordlists/ruby.txt")
+        assert labels.contains("wordlists/english.txt")
+        assert labels[0] == "wordlists/english.txt"
+        for i in 0..labels.len() {
+            for j in 0..labels.len() {
+                assert i == j || labels[i] != labels[j]
+            }
+        }
+        let text = c.wordlists_for("example.txt", .None)
+        let text_labels: Vec<str> = []
+        for index in text {
+            text_labels.push(c.wordlists[index].label.clone())
+        }
+        assert !text_labels.contains("wordlists/ruby.txt")
+    }
+}

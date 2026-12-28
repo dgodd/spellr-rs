@@ -1,0 +1,94 @@
+namespace spellr.gitignore
+
+priv fn isolated(dir: str) -> Env {
+    Env { vars: [("HOME", spellr.path.join(dir, "home")), ("GIT_CONFIG_NOSYSTEM", "1")] }
+}
+
+test "defaults to the XDG ignore file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-gitignore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        assert global_excludes_path(root, isolated(root)) == Option<str>.Some(spellr.path.join(root, "home/.config/git/ignore"))
+        let env = isolated(root)
+        env.vars.push(("XDG_CONFIG_HOME", spellr.path.join(root, "xdg")))
+        assert global_excludes_path(root, env) == Option<str>.Some(spellr.path.join(root, "xdg/git/ignore"))
+    }
+}
+
+test "reads excludesFile from the global config" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-gitignore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        std.sys.Fs.make_dir_all(spellr.path.join(root, "home"))?
+        std.sys.write_text(spellr.path.join(root, "home/.gitconfig"), "[user]\n\tname = x\n[core]\n\texcludesFile = \"~/my ignore\" # comment\n")?
+        assert global_excludes_path(root, isolated(root)) == Option<str>.Some(spellr.path.join(root, "home/my ignore"))
+    }
+}
+
+test "the repository config wins and empty means none" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-gitignore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        std.sys.Fs.make_dir_all(spellr.path.join(root, ".git"))?
+        std.sys.Fs.make_dir_all(spellr.path.join(root, "home"))?
+        std.sys.write_text(spellr.path.join(root, "home/.gitconfig"), "[core]\nexcludesfile = ~/x\n")?
+        std.sys.write_text(spellr.path.join(root, ".git/config"), "[core]\n\texcludesfile =\n")?
+        assert global_excludes_path(root, isolated(root)) == Option<str>.None
+    }
+}
+
+test "follows include paths" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-gitignore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        std.sys.Fs.make_dir_all(spellr.path.join(root, "home"))?
+        std.sys.write_text(spellr.path.join(root, "home/.gitconfig"), "[include]\n\tpath = extra.conf\n")?
+        std.sys.write_text(spellr.path.join(root, "home/extra.conf"), "[core]\nexcludesfile = /tmp/ig\n")?
+        assert global_excludes_path(root, isolated(root)) == Option<str>.Some("/tmp/ig")
+    }
+}
+
+test "nested gitignores are scoped to their directory" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-gitignore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        std.sys.Fs.make_dir_all(spellr.path.join(root, "sub/deeper"))?
+        std.sys.write_text(spellr.path.join(root, ".gitignore"), "*.log\n")?
+        std.sys.write_text(spellr.path.join(root, "sub/.gitignore"), "/*.txt\n!keep.log\n")?
+        let g = GitIgnore.new(root)
+        g.load_ancestors(spellr.path.join(root, "sub/deeper/file"))
+        assert g.ignores("a.log", false)
+        assert !g.ignores("a.txt", false)
+        assert g.ignores("sub/a.txt", false)
+        assert !g.ignores("sub/deeper/a.txt", false)
+        assert !g.ignores("sub/keep.log", false)
+        assert g.ignores("keep.log", false)
+        assert !g.ignores("sub", true)
+    }
+}
+
+test "reads info exclude" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-gitignore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        std.sys.Fs.make_dir_all(spellr.path.join(root, ".git/info"))?
+        std.sys.write_text(spellr.path.join(root, ".git/info/exclude"), "# c\nscratch.json\n/.wiki/\n")?
+        let g = GitIgnore.new(root)
+        assert g.ignores("scratch.json", false)
+        assert g.ignores(".wiki", true)
+        assert !g.ignores("other.json", false)
+    }
+}
+
+test "config values unquote, unescape and drop comments" {
+    assert config_value(" \"a b\" ; c") == "a b"
+    assert config_value("x\\ty # z") == "x\ty"
+    assert config_value("ab\\b") == "a"
+    assert config_value("\"open") == "open"
+}

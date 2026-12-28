@@ -1,0 +1,248 @@
+// The command line: parse, validate, build the reporter, run.
+namespace spellr.cli
+
+pub const VERSION: str = "0.21.0"
+
+priv const HELP: str = """
+    Usage: spellr [options] [files]
+
+        -w, --wordlist                   Outputs errors in wordlist format
+        -q, --quiet                      Silences output
+        -i, --interactive                Runs the spell check interactively
+        -a, --autocorrect                Autocorrect errors
+
+            --[no-]parallel              Run in parallel or not, default --parallel
+        -d, --dry-run                    List files to be checked
+        -f, --suppress-file-rules        Suppress all configured, default, and gitignore include and exclude patterns
+
+        -c, --config FILENAME            Path to the config file (default ./.spellr.yml)
+        -v, --version                    Returns the current version
+        -h, --help                       Shows this message
+
+    """
+
+@derive(Copy)
+priv enum Action {
+    Run,
+    Version,
+    Help,
+    Error,
+}
+
+priv struct Options {
+    kind: spellr.report.Kind
+    action: Action
+    parallel: bool
+    dry_run: bool
+    suppress_file_rules: bool
+    config_file: Option<str>
+    files: Vec<str>
+    error_message: str
+    pending_config: bool
+}
+
+pub fn run(argv: Vec<str>, pwd: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let options = parse(argv, pwd)
+    match options.action {
+        .Version => {
+            spellr.report.write_stdout("$VERSION\n")
+            return 0
+        }
+        .Help => {
+            spellr.report.write_stdout(HELP)
+            return 0
+        }
+        .Error => {
+            spellr.report.write_stderr("${spellr.report.red(options.error_message)}\n")
+            return 1
+        }
+        .Run => (),
+    }
+
+    let c = spellr.config.Config.load(pwd, options.config_file)
+    c.parallel = options.parallel
+    c.dry_run = options.dry_run
+    c.suppress_file_rules = options.suppress_file_rules
+
+    let interactive: Option<bool> = if options.kind is .Interactive { .Some(std.sys.Stdio.is_tty(0)) } else { .None }
+    let errors = c.validation_errors(interactive)
+    if !errors.is_empty() {
+        spellr.report.write_stderr("${spellr.report.red(std.text.join(errors, "\n"))}\n")
+        return 1
+    }
+
+    let files = spellr.file_list.list(options.files, c)
+
+    if options.dry_run {
+        let out: str = ""
+        for file in files {
+            out.push(file.relative)
+            out.push("\n")
+        }
+        spellr.report.write_stdout(out)
+        return 0
+    }
+
+    let r = spellr.report.Report.new(options.kind)
+    spellr.check.run(files, c, mut r)
+    if r.quit {
+        return 1
+    }
+    r.flush()
+    r.exit_code
+}
+
+priv fn parse(argv: Vec<str>, pwd: str) -> Options needs { std.sys.Fs } {
+    let o = Options {
+        kind: .Normal
+        action: .Run
+        parallel: true
+        dry_run: false
+        suppress_file_rules: false
+        config_file: .None
+        files: []
+        error_message: ""
+        pending_config: false
+    }
+    let index: u64 = 0
+    while index < argv.len() {
+        let argument: str = argv[index].clone()
+        if argument == "--" {
+            index += 1
+            while index < argv.len() {
+                o.files.push(argv[index].clone())
+                index += 1
+            }
+            break
+        } else if argument == "--wordlist" {
+            o.kind = .Wordlist
+        } else if argument == "--quiet" {
+            o.kind = .Quiet
+        } else if argument == "--interactive" {
+            o.kind = .Interactive
+        } else if argument == "--autocorrect" {
+            o.kind = .Autocorrect
+        } else if argument == "--parallel" {
+            o.parallel = true
+        } else if argument == "--no-parallel" {
+            o.parallel = false
+        } else if argument == "--dry-run" {
+            o.dry_run = true
+        } else if argument == "--suppress-file-rules" {
+            o.suppress_file_rules = true
+        } else if argument == "--version" {
+            o.action = .Version
+            return o
+        } else if argument == "--help" {
+            o.action = .Help
+            return o
+        } else if argument == "--config" || argument == "-c" {
+            o.pending_config = true
+        } else if argument.starts_with("--config=") {
+            let rest: str = argument[9..argument.len()].clone()
+            handle_config(mut o, rest, pwd)
+            if o.action is .Error {
+                return o
+            }
+        } else if argument.starts_with("-c") {
+            let rest: str = argument[2..argument.len()].clone()
+            handle_config(mut o, rest, pwd)
+            if o.action is .Error {
+                return o
+            }
+        } else if argument.starts_with("--") {
+            refuse(mut o, "invalid option: $argument")
+            return o
+        } else if argument.starts_with("-") && argument.len() > 1 {
+            if !parse_short(mut o, argument, pwd) {
+                return o
+            }
+        } else {
+            o.files.push(argument.clone())
+        }
+
+        if o.pending_config {
+            o.pending_config = false
+            index += 1
+            if index >= argv.len() {
+                refuse(mut o, "missing argument: -c")
+                return o
+            }
+            handle_config(mut o, argv[index], pwd)
+            if o.action is .Error {
+                return o
+            }
+        }
+        index += 1
+    }
+    o
+}
+
+priv fn parse_short(mut o: Options, argument: str, pwd: str) -> bool needs { std.sys.Fs } {
+    let chars: Vec<std.text.Char> = []
+    for c in argument.chars() {
+        chars.push(c)
+    }
+    let index: u64 = 1
+    while index < chars.len() {
+        let flag: u32 = chars[index]
+        if flag == 'w' {
+            o.kind = .Wordlist
+        } else if flag == 'q' {
+            o.kind = .Quiet
+        } else if flag == 'i' {
+            o.kind = .Interactive
+        } else if flag == 'a' {
+            o.kind = .Autocorrect
+        } else if flag == 'd' {
+            o.dry_run = true
+        } else if flag == 'f' {
+            o.suppress_file_rules = true
+        } else if flag == 'v' {
+            o.action = .Version
+            return false
+        } else if flag == 'h' {
+            o.action = .Help
+            return false
+        } else if flag == 'c' {
+            let rest: str = ""
+            let k = index + 1
+            while k < chars.len() {
+                std.text.push_char(mut rest, chars[k])
+                k += 1
+            }
+            if rest.is_empty() {
+                o.pending_config = true
+            } else {
+                handle_config(mut o, rest, pwd)
+                if o.action is .Error {
+                    return false
+                }
+            }
+            return true
+        } else {
+            let shown: str = ""
+            std.text.push_char(mut shown, chars[index])
+            refuse(mut o, "invalid option: -$shown")
+            return false
+        }
+        index += 1
+    }
+    true
+}
+
+priv fn handle_config(mut o: Options, path: str, pwd: str) needs { std.sys.Fs } {
+    let resolved = spellr.path.join(pwd, path)
+    let readable = spellr.file.is_file(resolved) && (try std.sys.Fs.read(resolved)) is .Ok(_)
+    if !readable {
+        o.action = .Error
+        o.error_message = "Config error: $resolved not found or not readable"
+        return
+    }
+    o.config_file = .Some(resolved)
+}
+
+priv fn refuse(mut o: Options, message: str) {
+    o.action = .Error
+    o.error_message = message.clone()
+}

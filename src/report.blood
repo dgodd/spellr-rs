@@ -1,0 +1,535 @@
+// Output, counters and the reporters: normal, wordlist, quiet, autocorrect
+// and interactive. One `Report` serves every kind; a worker builds one per
+// file and the main thread merges them in file order.
+namespace spellr.report
+
+priv const RED: str = "\x1b[1;31m"
+priv const GREEN: str = "\x1b[1;32m"
+priv const AQUA: str = "\x1b[36m"
+priv const BOLD: str = "\x1b[1;39m"
+priv const LIGHT: str = "\x1b[2;39m"
+priv const RESET: str = "\x1b[0m"
+
+@derive(Copy)
+pub enum Kind {
+    Normal,
+    Wordlist,
+    Quiet,
+    Interactive,
+    Autocorrect,
+}
+
+@derive(Copy)
+pub struct Counts {
+    checked: i64
+    total: i64
+    total_fixed: i64
+    total_unfixed: i64
+    total_skipped: i64
+    total_added: i64
+}
+
+pub struct Report {
+    kind: Kind
+    /// Interactive output is written as it happens; the rest is kept.
+    live: bool
+    stdout: str
+    stderr: str
+    counts: Counts
+    exit_code: u8
+    filenames: Set<str>
+    words: Set<str>
+    /// The current file's wordlists, from `begin_file`.
+    wordlists: Vec<u64>
+    // Interactive state.
+    scripted: bool
+    answers: Vec<str>
+    next_answer: u64
+    input: str
+    input_done: bool
+    global_skips: Set<str>
+    global_replacements: Map<str, str>
+    stopped: bool
+    /// `q` was answered: stop now and exit with status 1.
+    quit: bool
+    /// Words added to a project wordlist this run, offered as suggestions.
+    added: Vec<str>
+}
+
+pub fn Report.new(kind: Kind) -> Report {
+    Report {
+        kind
+        live: kind is .Interactive
+        stdout: ""
+        stderr: ""
+        counts: Counts { checked: 0, total: 0, total_fixed: 0, total_unfixed: 0, total_skipped: 0, total_added: 0 }
+        exit_code: 0
+        filenames: Set.new()
+        words: Set.new()
+        wordlists: []
+        scripted: false
+        answers: []
+        next_answer: 0
+        input: ""
+        input_done: false
+        global_skips: Set.new()
+        global_replacements: Map.new()
+        stopped: false
+        quit: false
+        added: []
+    }
+}
+
+pub fn write_stdout(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) ?? ()
+}
+
+pub fn write_stderr(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes(text) ?? ()
+}
+
+pub fn Report.puts(mut r: Report, text: str) needs { std.sys.Stdio } {
+    if r.live {
+        let line: str = text.clone()
+        line.push("\n")
+        write_stdout(line)
+        return
+    }
+    r.stdout.push(text)
+    r.stdout.push("\n")
+}
+
+pub fn Report.print(mut r: Report, text: str) needs { std.sys.Stdio } {
+    if r.live {
+        write_stdout(text)
+        return
+    }
+    r.stdout.push(text)
+}
+
+pub fn Report.warn(mut r: Report, text: str) needs { std.sys.Stdio } {
+    let line: str = text.clone()
+    if !text.ends_with("\n") {
+        line.push("\n")
+    }
+    if r.live {
+        write_stderr(line)
+        return
+    }
+    r.stderr.push(line)
+}
+
+priv fn Report.print_value(mut r: Report, value: i64, noun: str, verb: str, hide_zero: bool) needs { std.sys.Stdio } {
+    if !hide_zero || value > 0 {
+        r.warn("${pluralize(noun, value)} $verb")
+    }
+}
+
+priv fn pluralize(word: str, count: i64) -> str {
+    if count == 1 { "$count $word" } else { "$count ${word}s" }
+}
+
+pub fn red(text: str) -> str {
+    "$RED$text$RESET"
+}
+
+pub fn green(text: str) -> str {
+    "$GREEN$text$RESET"
+}
+
+pub fn aqua(text: str) -> str {
+    "$AQUA$text$RESET"
+}
+
+pub fn bold(text: str) -> str {
+    "$BOLD$text$RESET"
+}
+
+pub fn lighten(text: str) -> str {
+    "$LIGHT$text$RESET"
+}
+
+/// `[x]rest`, with the first character in bold.
+pub fn key(label: str) -> str {
+    let first: str = ""
+    let rest: str = ""
+    for c in label.chars() {
+        if first.is_empty() {
+            std.text.push_char(mut first, c)
+        } else {
+            std.text.push_char(mut rest, c)
+        }
+    }
+    if rest.is_empty() {
+        return "[${bold(label)}]"
+    }
+    "[${bold(first)}]$rest"
+}
+
+/// The sorted members of a set, as Rust's BTreeSet keeps them.
+pub fn sorted(s: Set<str>) -> Vec<str> {
+    let items: Vec<str> = []
+    for item in s.items_view() {
+        items.push(item.clone())
+    }
+    spellr.file_list.sort_bytes(mut items)
+    items
+}
+
+/// Fold a worker's report for one file into this one.
+pub fn Report.merge(mut r: Report, other: Report) {
+    r.stderr.push(other.stderr)
+    r.stdout.push(other.stdout)
+    r.counts.checked += other.counts.checked
+    r.counts.total += other.counts.total
+    r.counts.total_fixed += other.counts.total_fixed
+    r.counts.total_unfixed += other.counts.total_unfixed
+    r.counts.total_skipped += other.counts.total_skipped
+    r.counts.total_added += other.counts.total_added
+    if other.exit_code != 0 {
+        r.exit_code = 1
+    }
+    for name in other.filenames.items_view() {
+        r.filenames.insert(name.clone())
+    }
+    for word in other.words.items_view() {
+        r.words.insert(word.clone())
+    }
+}
+
+pub fn Report.begin_file(mut r: Report, move wordlists: Vec<u64>) {
+    r.wordlists = wordlists
+}
+
+pub fn Report.flush(r: Report) needs { std.sys.Stdio } {
+    if !r.stdout.is_empty() {
+        write_stdout(r.stdout)
+    }
+    if !r.stderr.is_empty() {
+        write_stderr(r.stderr)
+    }
+}
+
+priv fn located(t: spellr.token.Token) -> str {
+    let highlighted = t.highlight()
+    let trimmed: view str = spellr.text.trim(highlighted)
+    "${aqua(t.location_text())} $trimmed"
+}
+
+/// Report an unknown word. A restart line number means the file changed and
+/// is to be checked again from that line.
+pub fn Report.call(mut r: Report, t: spellr.token.Token, c: spellr.config.Config, mut memo: spellr.wordlist.Memo) -> Option<u64> needs { std.sys.Fs, std.sys.Stdio } {
+    match r.kind {
+        .Normal => {
+            r.puts(located(t))
+            r.counts.total += 1
+            r.filenames.insert(t.file.relative.clone())
+            .None
+        }
+        .Wordlist => {
+            r.words.insert(t.normalized())
+            .None
+        }
+        .Quiet => .None,
+        .Autocorrect => r.autocorrect(t, c),
+        .Interactive => r.interactive(t, c, mut memo),
+    }
+}
+
+priv fn Report.autocorrect(mut r: Report, t: spellr.token.Token, c: spellr.config.Config) -> Option<u64> needs { std.sys.Fs, std.sys.Stdio } {
+    r.puts(located(t))
+    let text: str = t.text.to_owned()
+    let found = spellr.suggest.suggestions(text, c.wordlists, r.wordlists, [], 1)
+    if found.is_empty() {
+        r.counts.total_unfixed += 1
+        return .None
+    }
+    let replacement: str = found[0].clone()
+    t.replace(replacement)
+    r.counts.total_fixed += 1
+    r.puts("Replaced ${red(text)} with ${green(replacement)}")
+    .Some(t.line_number)
+}
+
+pub fn Report.finish(mut r: Report) needs { std.sys.Stdio } {
+    let n = r.counts
+    match r.kind {
+        .Normal => {
+            r.warn("")
+            r.print_value(n.checked, "file", "checked", false)
+            r.print_value(n.total, "error", "found", false)
+            if n.total > 0 {
+                r.warn("\nto add or replace words interactively, run:")
+                let command: str = "spellr --interactive"
+                if r.filenames.len() <= 20 {
+                    command.push(" ")
+                    command.push(std.text.join(sorted(r.filenames), " "))
+                }
+                r.warn("  $command")
+            }
+        }
+        .Wordlist => {
+            if !r.words.is_empty() {
+                let joined = std.text.join(sorted(r.words), "\n")
+                r.puts(joined)
+            }
+        }
+        .Quiet => (),
+        .Autocorrect => {
+            r.warn("")
+            r.print_value(n.checked, "file", "checked", false)
+            r.print_value(n.total_fixed + n.total_unfixed, "error", "found", false)
+            r.print_value(n.total_fixed, "error", "fixed", true)
+            r.print_value(n.total_unfixed, "error", "unfixed", true)
+        }
+        .Interactive => {
+            r.warn("")
+            r.print_value(n.checked, "file", "checked", false)
+            r.print_value(n.total_skipped + n.total_fixed + n.total_added, "error", "found", false)
+            r.print_value(n.total_skipped, "error", "skipped", true)
+            r.print_value(n.total_fixed, "error", "fixed", true)
+            r.print_value(n.total_added, "word", "added", true)
+        }
+    }
+}
+
+// --- interactive ---
+
+/// The next line of input without its line ending, or None at the end.
+priv fn Report.read_answer(mut r: Report) -> Option<str> needs { std.sys.Stdio } {
+    if r.scripted {
+        if r.next_answer >= r.answers.len() {
+            return .None
+        }
+        let answer: str = r.answers[r.next_answer].clone()
+        r.next_answer += 1
+        return .Some(answer)
+    }
+    loop {
+        let bytes: [u8] = r.input
+        let newline = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
+        if newline < bytes.len() || (r.input_done && !r.input.is_empty()) {
+            let stop = std.num.min(newline, bytes.len())
+            let end = stop
+            while end > 0 && (bytes[end - 1] == '\n' || bytes[end - 1] == '\r') {
+                end -= 1
+            }
+            let line: str = r.input[0..end].clone()
+            let after = std.num.min(newline + 1, bytes.len())
+            r.input = r.input[after..r.input.len()].clone()
+            return .Some(line)
+        }
+        if r.input_done {
+            return .None
+        }
+        let chunk = std.bytes.Bytes.new()
+        let count = std.sys.Stdio.read_in(mut chunk) ?? 0
+        if count == 0 {
+            r.input_done = true
+        } else {
+            r.input.push(std.text.from_utf8_lossy(chunk.view_of()))
+        }
+    }
+}
+
+priv fn number_suggestions(suggested: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    let index: u64 = 0
+    while index < suggested.len() {
+        parts.push("${key("${index + 1}")} ${suggested[index]}")
+        index += 1
+    }
+    std.text.join(parts, ", ")
+}
+
+priv fn as_suggestion(choice: str, count: u64) -> u64 {
+    let bytes: [u8] = choice
+    if bytes.len() == 0 || bytes.len() > 18 {
+        return 0
+    }
+    let number: u64 = 0
+    for byte in bytes {
+        if !std.text.is_ascii_digit(byte) {
+            return 0
+        }
+        number = number * 10 + (byte - '0').to_u64()
+    }
+    if number < 1 || number > count {
+        return 0
+    }
+    number
+}
+
+priv fn Report.interactive(mut r: Report, t: spellr.token.Token, c: spellr.config.Config, mut memo: spellr.wordlist.Memo) -> Option<u64> needs { std.sys.Fs, std.sys.Stdio } {
+    if r.stopped {
+        return .None
+    }
+    let text: str = t.text.to_owned()
+    if r.global_replacements.get_view(text) is .Some(found) {
+        let replacement: str = found.to_owned()
+        t.replace(replacement)
+        r.counts.total_fixed += 1
+        r.puts("Automatically replaced ${red(text)} with ${green(replacement)}")
+        return .Some(t.line_number)
+    }
+    if r.global_skips.contains_str(text) {
+        r.puts("Automatically skipped ${red(text)}")
+        r.counts.total_skipped += 1
+        return .None
+    }
+    r.puts(located(t))
+    let suggested = spellr.suggest.suggestions(text, c.wordlists, r.wordlists, r.added, 5)
+    if !suggested.is_empty() {
+        r.puts("Did you mean: ${number_suggestions(suggested)}")
+    }
+    r.prompt(t, text, suggested, c, mut memo)
+}
+
+priv fn Report.prompt(mut r: Report, t: spellr.token.Token, text: str, suggested: Vec<str>, c: spellr.config.Config, mut memo: spellr.wordlist.Memo) -> Option<u64> needs { std.sys.Fs, std.sys.Stdio } {
+    loop {
+        r.print("[a]dd, [r]eplace, [s]kip, [h]elp, [^C] to exit: ")
+        let .Some(answer) = r.read_answer() else {
+            r.stopped = true
+            return .None
+        }
+        let choice: str = spellr.text.trim(answer).to_owned()
+        let number = as_suggestion(choice, suggested.len())
+        if number > 0 {
+            let replacement: str = suggested[number - 1].clone()
+            r.replace_token(t, text, replacement, false)
+            return .Some(t.line_number)
+        }
+        if choice == "a" || choice == "A" {
+            if r.add_to_wordlist(t, text, c, mut memo) {
+                return .Some(t.line_number)
+            }
+            return .None
+        }
+        if choice == "s" {
+            return r.skip(text)
+        }
+        if choice == "S" {
+            r.global_skips.insert(text.clone())
+            return r.skip(text)
+        }
+        if choice == "r" || choice == "R" {
+            return r.prompt_replacement(t, text, choice == "R")
+        }
+        if choice == "h" || choice == "?" {
+            r.print_help()
+        } else if choice == "q" {
+            // Rust exits at once with status 1; the caller does that.
+            r.quit = true
+            r.stopped = true
+            return .None
+        } else {
+            r.print("\u{7}")
+        }
+    }
+}
+
+priv fn Report.prompt_replacement(mut r: Report, t: spellr.token.Token, text: str, global: bool) -> Option<u64> needs { std.sys.Fs, std.sys.Stdio } {
+    r.puts("")
+    r.puts("  ${lighten("[^C] to go back")}")
+    loop {
+        let all = if global { "all " } else { "" }
+        r.print("  Replace $all${red(text)} with: ")
+        let .Some(answer) = r.read_answer() else {
+            r.stopped = true
+            return .None
+        }
+        let replacement: str = spellr.text.trim(answer).to_owned()
+        if replacement.is_empty() || replacement == text {
+            r.print("\u{7}")
+            continue
+        }
+        if global {
+            r.global_replacements.insert(text.clone(), replacement.clone())
+        }
+        r.replace_token(t, text, replacement, global)
+        return .Some(t.line_number)
+    }
+}
+
+priv fn Report.replace_token(mut r: Report, t: spellr.token.Token, text: str, replacement: str, global: bool) needs { std.sys.Fs, std.sys.Stdio } {
+    t.replace(replacement)
+    r.counts.total_fixed += 1
+    let all = if global { "all " } else { "" }
+    r.puts("Replaced $all${red(text)} with ${green(replacement)}")
+}
+
+priv fn Report.skip(mut r: Report, text: str) -> Option<u64> needs { std.sys.Stdio } {
+    r.counts.total_skipped += 1
+    r.puts("Skipped ${red(text)}")
+    .None
+}
+
+priv fn Report.add_to_wordlist(mut r: Report, t: spellr.token.Token, text: str, c: spellr.config.Config, mut memo: spellr.wordlist.Memo) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let first_line = t.file.read_first_line()
+    let addable: Vec<u64> = []
+    for index in c.languages_for(t.file.relative, first_line) {
+        if c.languages[index].addable {
+            addable.push(index)
+        }
+    }
+    if addable.is_empty() {
+        r.puts("No wordlist can take ${red(text)}")
+        return false
+    }
+    let chosen: u64 = 0
+    if addable.len() > 1 {
+        for index in addable {
+            r.puts("  ${key(c.languages[index].key)} ${c.languages[index].name}")
+        }
+        r.puts("  [^${bold("C")}] to go back")
+        r.print("  Add ${red(text)} to which wordlist? ")
+        let .Some(answer) = r.read_answer() else {
+            return false
+        }
+        let trimmed: str = spellr.text.trim(answer).to_owned()
+        let found = false
+        let i: u64 = 0
+        while i < addable.len() {
+            if c.languages[addable[i]].key == trimmed {
+                chosen = i
+                found = true
+                break
+            }
+            i += 1
+        }
+        if !found {
+            return false
+        }
+    }
+    let language = addable[chosen]
+    let list = c.languages[language].project_wordlist()
+    let written = try {
+        spellr.wordlist.add_to_project(c.wordlists[list], text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !written {
+        r.warn("Could not write the wordlist: ${c.wordlists[list].label}")
+        return false
+    }
+    let normalized = spellr.normalize.normalize(text)
+    memo.learn(list, normalized)
+    r.added.push(normalized)
+    r.counts.total_added += 1
+    r.puts("\nAdded ${red(text)} to the ${bold(c.languages[language].name)} wordlist")
+    true
+}
+
+priv fn Report.print_help(mut r: Report) needs { std.sys.Stdio } {
+    r.puts("")
+    r.puts("${key("1")} Replace the word with the numbered suggestion")
+    r.puts("${key("a")} Add the word to a word list")
+    r.puts("${key("r")} Replace the word")
+    r.puts("${key("R")} Replace this and all future instances")
+    r.puts("${key("s")} Skip the word")
+    r.puts("${key("S")} Skip this and all future instances")
+    r.puts("${key("h")} Show this help")
+    r.puts("[ctrl] + ${key("C")} Exit spellr")
+    r.puts("")
+}

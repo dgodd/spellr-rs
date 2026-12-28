@@ -1,0 +1,863 @@
+// Walk a line for the tokens that look like words, skipping the shapes that
+// are not words: urls, keys, hex, escapes and spellr's own controls.
+//
+// A `LineTokenizer` owns only its position and buffers, which are reused
+// from line to line; every call is given the line it walks. The
+// `spellr:disable` state is the caller's, so it spans the lines of a file.
+namespace spellr.tokenizer
+
+priv const KEY_MAX_LENGTH: u64 = 200
+
+pub fn line_disabled(line: str) -> bool {
+    line.contains("spellr:disable-line") || line.contains("spellr:disable:line")
+}
+
+/// What the tokenizer needs from outside the line: the key classifier,
+/// its answers so far, and whether checking is disabled.
+pub struct Context {
+    word_minimum_length: u64
+    key_minimum_length: u64
+    key_cache: Map<str, bool>
+    disabled: bool
+}
+
+pub fn Context.new(c: spellr.config.Config) -> Context {
+    Context { word_minimum_length: c.word_minimum_length, key_minimum_length: c.key_minimum_length, key_cache: Map.new(), disabled: false }
+}
+
+pub struct LineTokenizer {
+    ascii: bool
+    /// For a non-ASCII line: its code points, each one's byte offset (with
+    /// the line length at the end), and each byte's code point index.
+    chars: Vec<u32>
+    char_to_byte: Vec<u64>
+    byte_to_char: Vec<u64>
+    byte_pos: u64
+    skip_key: bool
+    urls: spellr.url.UrlFinder
+    /// The last run of key characters: `[run_start, run_chars_end)`, then
+    /// `=` padding up to `run_finish`, and whether it holds a digit.
+    has_run: bool
+    run_start: u64
+    run_chars_end: u64
+    run_finish: u64
+    run_has_digit: bool
+    /// The byte range of the term `next_term` found.
+    term_start: u64
+    term_end: u64
+}
+
+pub fn LineTokenizer.new() -> LineTokenizer {
+    LineTokenizer {
+        ascii: true
+        chars: []
+        char_to_byte: []
+        byte_to_char: []
+        byte_pos: 0
+        skip_key: true
+        urls: spellr.url.UrlFinder.new()
+        has_run: false
+        run_start: 0
+        run_chars_end: 0
+        run_finish: 0
+        run_has_digit: false
+        term_start: 0
+        term_end: 0
+    }
+}
+
+priv fn utf8_len(c: u32) -> u64 {
+    if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+}
+
+/// Start walking `line`.
+pub fn LineTokenizer.reset(mut t: LineTokenizer, line: str, skip_key: bool) {
+    let bytes: [u8] = line
+    t.byte_pos = 0
+    t.skip_key = skip_key
+    t.urls = spellr.url.UrlFinder.new()
+    t.has_run = false
+    t.chars.clear()
+    t.char_to_byte.clear()
+    t.byte_to_char.clear()
+    t.ascii = true
+    for byte in bytes {
+        if byte >= 128 {
+            t.ascii = false
+            break
+        }
+    }
+    if t.ascii {
+        return
+    }
+    t.char_to_byte.push(0)
+    let byte_index: u64 = 0
+    for c in line.chars() {
+        let unit: u32 = c
+        let len = utf8_len(unit)
+        let char_index = t.chars.len()
+        let k: u64 = 0
+        while k < len {
+            t.byte_to_char.push(char_index)
+            k += 1
+        }
+        byte_index += len
+        t.chars.push(unit)
+        t.char_to_byte.push(byte_index)
+    }
+    t.byte_to_char.push(t.chars.len())
+}
+
+pub fn LineTokenizer.eos(t: LineTokenizer, line: str) -> bool {
+    t.byte_pos >= line.len()
+}
+
+pub fn LineTokenizer.term_start(t: LineTokenizer) -> u64 {
+    t.term_start
+}
+
+pub fn LineTokenizer.term_end(t: LineTokenizer) -> u64 {
+    t.term_end
+}
+
+priv fn LineTokenizer.char_index(t: LineTokenizer) -> u64 {
+    if t.ascii {
+        return t.byte_pos
+    }
+    if t.byte_pos < t.byte_to_char.len() { t.byte_to_char[t.byte_pos] } else { t.chars.len() }
+}
+
+priv fn LineTokenizer.advance_chars(mut t: LineTokenizer, bytes: [u8], count: u64) {
+    if t.ascii {
+        t.byte_pos = std.num.min(t.byte_pos + count, bytes.len())
+    } else {
+        let char_start = t.char_index()
+        let char_end = std.num.min(char_start + count, t.chars.len())
+        t.byte_pos = t.char_to_byte[char_end]
+    }
+}
+
+/// Find the next word, setting `term_start` and `term_end` and returning
+/// true; false when this step skipped something instead. Call until `eos`.
+pub fn LineTokenizer.next_term(mut t: LineTokenizer, line: str, nb: spellr.key_tuner.NaiveBayes, mut cx: Context) -> bool {
+    let bytes: [u8] = line
+    if t.skip_nonwords_and_flags(line, bytes, nb, mut cx) {
+        return false
+    }
+    let char_start = t.char_index()
+    let count = if t.ascii { spellr.term.scan_bytes(bytes, t.byte_pos) } else { spellr.term.scan_chars(t.chars.view_of(), char_start) }
+    if count == 0 {
+        if t.byte_pos < bytes.len() {
+            t.advance_chars(bytes, 1)
+        }
+        return false
+    }
+    let byte_start = t.byte_pos
+    let byte_end = if t.ascii { byte_start + count } else { t.char_to_byte[char_start + count] }
+    t.advance_chars(bytes, count)
+    if count < cx.word_minimum_length {
+        return false
+    }
+    t.term_start = byte_start
+    t.term_end = byte_end
+    true
+}
+
+priv fn LineTokenizer.current_byte(t: LineTokenizer, bytes: [u8]) -> u8 {
+    if t.byte_pos >= bytes.len() { 0 } else { bytes[t.byte_pos] }
+}
+
+priv fn LineTokenizer.skip_nonwords_and_flags(mut t: LineTokenizer, line: str, bytes: [u8], nb: spellr.key_tuner.NaiveBayes, mut cx: Context) -> bool {
+    if t.skip_nonwords(line, bytes, nb, mut cx) {
+        return true
+    }
+    if t.skip_and_track_enable(bytes, mut cx) {
+        return true
+    }
+    t.skip_and_track_disable(bytes, mut cx)
+}
+
+priv fn LineTokenizer.skip_nonwords(mut t: LineTokenizer, line: str, bytes: [u8], nb: spellr.key_tuner.NaiveBayes, mut cx: Context) -> bool {
+    let first = t.current_byte(bytes)
+    if t.skip_not_even(bytes) {
+        return true
+    }
+    if first == '\\' {
+        if t.skip_shell_color_escape(bytes) {
+            return true
+        }
+        if t.skip_backslash_escape(bytes) {
+            return true
+        }
+    }
+    if first == '%' && t.skip_url_encoded(bytes) {
+        return true
+    }
+    if (first == '#' || first == '0') && t.skip_hex(bytes) {
+        return true
+    }
+    if t.urls.end_at(bytes, t.byte_pos) is .Some(end) {
+        t.byte_pos = end
+        return true
+    }
+    if t.skip_key_pattern(bytes) {
+        return true
+    }
+    if t.skip_key_heuristically(line, bytes, nb, mut cx) {
+        return true
+    }
+    t.skip_after_key(bytes)
+}
+
+priv fn LineTokenizer.skip_not_even(mut t: LineTokenizer, bytes: [u8]) -> bool {
+    if t.ascii {
+        let start = t.byte_pos
+        let index = start
+        while index < bytes.len() && !not_even_excluded_byte(bytes[index]) {
+            index += 1
+        }
+        if index == start {
+            return false
+        }
+        t.byte_pos = index
+        return true
+    }
+    let start = t.char_index()
+    let index = start
+    while index < t.chars.len() && !not_even_excluded(t.chars[index]) {
+        index += 1
+    }
+    if index == start {
+        return false
+    }
+    t.advance_chars(bytes, index - start)
+    true
+}
+
+priv fn LineTokenizer.skip_url_encoded(mut t: LineTokenizer, bytes: [u8]) -> bool {
+    let offset = t.byte_pos
+    if offset + 3 > bytes.len() || bytes[offset] != '%' {
+        return false
+    }
+    if !url_encoded_byte(bytes[offset + 1]) || !url_encoded_byte(bytes[offset + 2]) {
+        return false
+    }
+    t.byte_pos = offset + 3
+    true
+}
+
+priv fn LineTokenizer.skip_hex(mut t: LineTokenizer, bytes: [u8]) -> bool {
+    let offset = t.byte_pos
+    let limit = bytes.len()
+    let first = bytes[offset]
+    if first == '#' {
+        if offset + 7 <= limit && hex_run(bytes, offset + 1, 6) && !next_is_letter(bytes, offset + 7) {
+            t.byte_pos = offset + 7
+            return true
+        }
+        if offset + 4 <= limit && hex_run(bytes, offset + 1, 3) && !next_is_letter(bytes, offset + 4) {
+            t.byte_pos = offset + 4
+            return true
+        }
+        return false
+    }
+    if offset + 2 > limit {
+        return false
+    }
+    let second = bytes[offset + 1]
+    if second != 'x' && second != 'X' {
+        return false
+    }
+    let index = offset + 2
+    let start = index
+    while index < limit && std.text.is_ascii_hexdigit(bytes[index]) {
+        index += 1
+    }
+    if index == start || next_is_letter(bytes, index) {
+        return false
+    }
+    t.byte_pos = index
+    true
+}
+
+priv fn LineTokenizer.skip_literal(mut t: LineTokenizer, bytes: [u8], text: str) -> bool {
+    if !spellr.url.literal_at(bytes, t.byte_pos, text) {
+        return false
+    }
+    t.byte_pos = t.byte_pos + text.len()
+    true
+}
+
+priv fn LineTokenizer.skip_shell_color_escape(mut t: LineTokenizer, bytes: [u8]) -> bool {
+    let limit = bytes.len()
+    let index = t.byte_pos + 1
+    if index >= limit {
+        return false
+    }
+    let byte = bytes[index]
+    if byte == 'e' {
+        index += 1
+    } else if byte == '0' {
+        if index + 2 >= limit || bytes[index + 1] != '3' || bytes[index + 2] != '3' {
+            return false
+        }
+        index += 3
+    } else if byte == '3' {
+        if index + 1 >= limit || bytes[index + 1] != '3' {
+            return false
+        }
+        index += 2
+    } else {
+        return false
+    }
+    if index >= limit || bytes[index] != '[' {
+        return false
+    }
+    index += 1
+    let start = index
+    while index < limit && std.text.is_ascii_digit(bytes[index]) {
+        index += 1
+    }
+    if index == start {
+        return false
+    }
+    while index < limit && bytes[index] == ';' {
+        let part = index + 1
+        let cursor = part
+        while cursor < limit && std.text.is_ascii_digit(bytes[cursor]) {
+            cursor += 1
+        }
+        if cursor == part {
+            break
+        }
+        index = cursor
+    }
+    if index >= limit || bytes[index] != 'm' {
+        return false
+    }
+    t.byte_pos = index + 1
+    true
+}
+
+priv fn LineTokenizer.skip_backslash_escape(mut t: LineTokenizer, bytes: [u8]) -> bool {
+    let offset = t.byte_pos
+    if offset + 2 > bytes.len() || !std.text.is_ascii_alpha(bytes[offset + 1]) {
+        return false
+    }
+    t.byte_pos = offset + 2
+    true
+}
+
+priv fn LineTokenizer.skip_key_pattern(mut t: LineTokenizer, bytes: [u8]) -> bool {
+    let offset = t.byte_pos
+    let limit = bytes.len()
+    if offset >= limit {
+        return false
+    }
+    let .Some(finish) = key_pattern_end(bytes, offset, limit) else {
+        return false
+    }
+    if next_is_alnum(bytes, finish) {
+        return false
+    }
+    t.byte_pos = finish
+    true
+}
+
+priv fn key_pattern_end(bytes: [u8], offset: u64, limit: u64) -> Option<u64> {
+    let first = bytes[offset]
+    if first == 'S' {
+        if !spellr.url.literal_at(bytes, offset, "SG.") || !run_of(bytes, offset + 3, 22, limit, 0) {
+            return .None
+        }
+        let index = offset + 25
+        if index >= limit || bytes[index] != '.' || !run_of(bytes, index + 1, 43, limit, 0) {
+            return .None
+        }
+        return .Some(index + 44)
+    }
+    if first == 'p' {
+        if !spellr.url.literal_at(bytes, offset, "prg-") || !run_of(bytes, offset + 4, 8, limit, 1) {
+            return .None
+        }
+        let index = offset + 12
+        for count in [4u64, 4, 4, 12] {
+            if index >= limit || bytes[index] != '-' {
+                return .None
+            }
+            index += 1
+            if !run_of(bytes, index, count, limit, 1) {
+                return .None
+            }
+            index += count
+        }
+        return .Some(index)
+    }
+    if first == 'G' {
+        if !spellr.url.literal_at(bytes, offset, "GTM-") || !run_of(bytes, offset + 4, 7, limit, 2) {
+            return .None
+        }
+        return .Some(offset + 11)
+    }
+    if first == 's' {
+        if spellr.url.literal_at(bytes, offset, "sha512-") {
+            if !run_of(bytes, offset + 7, 88, limit, 4) {
+                return .None
+            }
+            return .Some(offset + 95)
+        }
+        if spellr.url.literal_at(bytes, offset, "sha1-") {
+            if !run_of(bytes, offset + 5, 28, limit, 3) {
+                return .None
+            }
+            return .Some(offset + 33)
+        }
+        return .None
+    }
+    if first == 'd' {
+        return data_url_end(bytes, offset, limit)
+    }
+    .None
+}
+
+priv fn data_url_end(bytes: [u8], offset: u64, limit: u64) -> Option<u64> {
+    if !spellr.url.literal_at(bytes, offset, "data:") {
+        return .None
+    }
+    let index = offset + 5
+    let comma = index
+    while comma < limit && data_media_byte(bytes[comma]) {
+        comma += 1
+    }
+    if comma >= limit || bytes[comma] != ',' {
+        return .None
+    }
+    if comma - index < 7 || !spellr.url.literal_at(bytes, comma - 7, ";base64") {
+        return .None
+    }
+    let cursor = comma + 1
+    let start = cursor
+    while cursor < limit && data_payload_byte(bytes[cursor]) {
+        cursor += 1
+    }
+    if cursor == start {
+        return .None
+    }
+    while cursor < limit && bytes[cursor] == '=' {
+        cursor += 1
+    }
+    .Some(cursor)
+}
+
+priv fn next_is_letter(bytes: [u8], index: u64) -> bool {
+    if index >= bytes.len() {
+        return false
+    }
+    let byte = bytes[index]
+    byte >= 128 || std.text.is_ascii_alpha(byte)
+}
+
+priv fn next_is_alnum(bytes: [u8], index: u64) -> bool {
+    if index >= bytes.len() {
+        return false
+    }
+    let byte = bytes[index]
+    byte >= 128 || std.text.is_ascii_alnum(byte)
+}
+
+priv fn LineTokenizer.skip_key_heuristically(mut t: LineTokenizer, line: str, bytes: [u8], nb: spellr.key_tuner.NaiveBayes, mut cx: Context) -> bool {
+    if !t.skip_key {
+        return false
+    }
+    let offset = t.byte_pos
+    let limit = bytes.len()
+    if offset >= limit {
+        return false
+    }
+    let first = bytes[offset]
+    if !std.text.is_ascii_alnum(first) {
+        return false
+    }
+    t.key_run(bytes, offset)
+    let finish = t.run_finish
+    let length = finish - offset
+    if length < cx.key_minimum_length {
+        return false
+    }
+    // Both shapes `three_chunk` accepts need a digit.
+    if !t.run_has_digit || !three_chunk(bytes, offset, finish) || next_is_alnum(bytes, finish) {
+        return false
+    }
+    if length > KEY_MAX_LENGTH {
+        t.byte_pos = finish
+        return true
+    }
+    let possible: view str = line[offset..finish]
+    if !min_alpha(bytes, offset, finish, cx.word_minimum_length) {
+        return false
+    }
+    if !nb.key(mut cx.key_cache, possible) {
+        return false
+    }
+    t.byte_pos = finish
+    true
+}
+
+/// The run of key characters from `offset` and its `=` padding. A run is
+/// maximal, so every offset inside it shares the same end; the last one is
+/// kept so each word of a long identifier does not scan the rest again.
+priv fn LineTokenizer.key_run(mut t: LineTokenizer, bytes: [u8], offset: u64) {
+    if t.has_run && t.run_start <= offset && offset < t.run_chars_end {
+        return
+    }
+    let limit = bytes.len()
+    let chars_end = offset
+    let has_digit = false
+    while chars_end < limit && key_char(bytes[chars_end]) {
+        if std.text.is_ascii_digit(bytes[chars_end]) {
+            has_digit = true
+        }
+        chars_end += 1
+    }
+    let finish = chars_end
+    while finish < limit && bytes[finish] == '=' {
+        finish += 1
+    }
+    t.has_run = true
+    t.run_start = offset
+    t.run_chars_end = chars_end
+    t.run_finish = finish
+    t.run_has_digit = has_digit
+}
+
+priv fn LineTokenizer.skip_after_key(mut t: LineTokenizer, bytes: [u8]) -> bool {
+    if t.skip_leftover(bytes) || t.skip_repeated_letters(bytes) {
+        return true
+    }
+    t.skip_sequential_letters(bytes)
+}
+
+priv fn LineTokenizer.skip_leftover(mut t: LineTokenizer, bytes: [u8]) -> bool {
+    if t.ascii {
+        if t.byte_pos >= bytes.len() {
+            return false
+        }
+        let first = bytes[t.byte_pos]
+        if first == '/' || first == '%' || first == '#' || first == '\\' {
+            t.byte_pos += 1
+            return true
+        }
+        if !std.text.is_ascii_digit(first) {
+            return false
+        }
+        let count: u64 = 0
+        while t.byte_pos + count < bytes.len() && std.text.is_ascii_digit(bytes[t.byte_pos + count]) {
+            count += 1
+        }
+        t.advance_chars(bytes, count)
+        return true
+    }
+    let start = t.char_index()
+    if start >= t.chars.len() {
+        return false
+    }
+    let first = t.chars[start]
+    if first == '/' || first == '%' || first == '#' || first == '\\' {
+        t.advance_chars(bytes, 1)
+        return true
+    }
+    if !(first >= '0' && first <= '9') {
+        return false
+    }
+    let count: u64 = 0
+    while start + count < t.chars.len() && t.chars[start + count] >= '0' && t.chars[start + count] <= '9' {
+        count += 1
+    }
+    t.advance_chars(bytes, count)
+    true
+}
+
+priv fn LineTokenizer.skip_repeated_letters(mut t: LineTokenizer, bytes: [u8]) -> bool {
+    if t.ascii {
+        if t.byte_pos + 1 >= bytes.len() {
+            return false
+        }
+        let first = bytes[t.byte_pos]
+        if !std.text.is_ascii_alpha(first) {
+            return false
+        }
+        let count: u64 = 1
+        while t.byte_pos + count < bytes.len() && bytes[t.byte_pos + count] == first {
+            count += 1
+        }
+        if count < 2 {
+            return false
+        }
+        if t.byte_pos + count < bytes.len() && std.text.is_ascii_alpha(bytes[t.byte_pos + count]) {
+            return false
+        }
+        t.advance_chars(bytes, count)
+        return true
+    }
+    let start = t.char_index()
+    if start + 1 >= t.chars.len() {
+        return false
+    }
+    let first = t.chars[start]
+    if !letter(first) {
+        return false
+    }
+    let count: u64 = 1
+    while start + count < t.chars.len() && t.chars[start + count] == first {
+        count += 1
+    }
+    if count < 2 {
+        return false
+    }
+    if start + count < t.chars.len() && letter(t.chars[start + count]) {
+        return false
+    }
+    t.advance_chars(bytes, count)
+    true
+}
+
+/// The first character of Rust's `char::to_lowercase`.
+priv fn first_lower(c: u32) -> u32 {
+    if c < 128 {
+        return if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+    }
+    if c == 0x130 {
+        return 'i'
+    }
+    let lowered: u32 = std.text.lower_char(std.text.Char(c))
+    lowered
+}
+
+priv fn LineTokenizer.skip_sequential_letters(mut t: LineTokenizer, bytes: [u8]) -> bool {
+    if t.ascii {
+        if t.byte_pos >= bytes.len() {
+            return false
+        }
+        let expected: u8 = 'a'
+        let count: u64 = 0
+        while t.byte_pos + count < bytes.len() {
+            let byte = bytes[t.byte_pos + count]
+            let down = if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
+            if down != expected {
+                break
+            }
+            count += 1
+            if expected == 'z' {
+                break
+            }
+            expected += 1
+        }
+        if count == 0 {
+            return false
+        }
+        if t.byte_pos + count < bytes.len() && std.text.is_ascii_alpha(bytes[t.byte_pos + count]) {
+            return false
+        }
+        t.advance_chars(bytes, count)
+        return true
+    }
+    let start = t.char_index()
+    if start >= t.chars.len() {
+        return false
+    }
+    let expected: u32 = 'a'
+    let count: u64 = 0
+    while start + count < t.chars.len() && first_lower(t.chars[start + count]) == expected {
+        count += 1
+        if expected == 'z' {
+            break
+        }
+        expected += 1
+    }
+    if count == 0 {
+        return false
+    }
+    if start + count < t.chars.len() && letter(t.chars[start + count]) {
+        return false
+    }
+    t.advance_chars(bytes, count)
+    true
+}
+
+priv fn LineTokenizer.skip_and_track_disable(mut t: LineTokenizer, bytes: [u8], mut cx: Context) -> bool {
+    if cx.disabled || t.current_byte(bytes) != 's' {
+        return false
+    }
+    if !t.skip_literal(bytes, "spellr:disable") {
+        return false
+    }
+    cx.disabled = true
+    true
+}
+
+priv fn LineTokenizer.skip_and_track_enable(mut t: LineTokenizer, bytes: [u8], mut cx: Context) -> bool {
+    if !cx.disabled || t.current_byte(bytes) != 's' {
+        return false
+    }
+    if !t.skip_literal(bytes, "spellr:enable") {
+        return false
+    }
+    cx.disabled = false
+    true
+}
+
+priv fn letter(c: u32) -> bool {
+    spellr.unicode.is_alphabetic(c)
+}
+
+priv fn not_even_excluded_byte(byte: u8) -> bool {
+    std.text.is_ascii_alnum(byte) || byte == '/' || byte == '%' || byte == '#' || byte == '\\'
+}
+
+priv fn not_even_excluded(c: u32) -> bool {
+    if c < 128 {
+        return not_even_excluded_byte(c.to_u8())
+    }
+    spellr.unicode.is_alphabetic(c)
+}
+
+priv fn url_encoded_byte(byte: u8) -> bool {
+    (byte >= '0' && byte <= '8') || (byte >= 'A' && byte <= 'F')
+}
+
+priv fn hex_run(bytes: [u8], start: u64, count: u64) -> bool {
+    if bytes.len() < start + count {
+        return false
+    }
+    let i: u64 = 0
+    while i < count {
+        if !std.text.is_ascii_hexdigit(bytes[start + i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn run_of(bytes: [u8], start: u64, count: u64, limit: u64, kind: u8) -> bool {
+    if start + count > limit {
+        return false
+    }
+    let i: u64 = 0
+    while i < count {
+        if !key_class_byte(bytes[start + i], kind) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn key_class_byte(byte: u8, kind: u8) -> bool {
+    let alnum = std.text.is_ascii_alnum(byte)
+    if kind == 0 {
+        return alnum || byte == '_' || byte == '-'
+    }
+    if kind == 1 {
+        return std.text.is_ascii_hexdigit(byte)
+    }
+    if kind == 2 {
+        return std.text.is_ascii_upper(byte) || std.text.is_ascii_digit(byte)
+    }
+    if kind == 3 {
+        return alnum || byte == '=' || byte == '+' || byte == '/'
+    }
+    alnum || byte == '=' || byte == ';' || byte == '+' || byte == '/'
+}
+
+priv fn data_media_byte(byte: u8) -> bool {
+    std.text.is_ascii_lower(byte) || std.text.is_ascii_digit(byte) || byte == '/' || byte == ';' || byte == '-'
+}
+
+priv fn data_payload_byte(byte: u8) -> bool {
+    std.text.is_ascii_alnum(byte) || byte == '+' || byte == '/'
+}
+
+priv fn key_char(byte: u8) -> bool {
+    std.text.is_ascii_alnum(byte) || byte == '-' || byte == '_' || byte == '/' || byte == '+'
+}
+
+priv fn three_chunk(bytes: [u8], offset: u64, stop: u64) -> bool {
+    let first = bytes[offset]
+    if std.text.is_ascii_alpha(first) {
+        let seen_digit = false
+        let i = offset
+        while i < stop {
+            let byte = bytes[i]
+            if std.text.is_ascii_digit(byte) {
+                seen_digit = true
+            } else if seen_digit && std.text.is_ascii_alpha(byte) {
+                return true
+            }
+            i += 1
+        }
+        return false
+    }
+    if std.text.is_ascii_digit(first) {
+        let seen_letter = false
+        let i = offset
+        while i < stop {
+            let byte = bytes[i]
+            if std.text.is_ascii_alpha(byte) {
+                seen_letter = true
+            } else if seen_letter && std.text.is_ascii_digit(byte) {
+                return true
+            }
+            i += 1
+        }
+        return false
+    }
+    false
+}
+
+/// Whether `bytes[start..stop]` (ASCII: key characters and `=`) holds a
+/// window of exactly `minimum` characters that is all lower case, all upper
+/// case, or title case.
+pub fn min_alpha(bytes: [u8], start: u64, stop: u64, minimum: u64) -> bool {
+    if stop - start < minimum {
+        return false
+    }
+    if minimum == 0 {
+        return true
+    }
+    let window = start
+    while window + minimum <= stop {
+        let all_lower = true
+        let all_upper = true
+        let rest_lower = true
+        let i: u64 = 0
+        while i < minimum {
+            let byte = bytes[window + i]
+            let lower = std.text.is_ascii_lower(byte)
+            let upper = std.text.is_ascii_upper(byte)
+            if !lower {
+                all_lower = false
+                if i > 0 {
+                    rest_lower = false
+                }
+            }
+            if !upper {
+                all_upper = false
+            }
+            i += 1
+        }
+        if all_lower || all_upper || (std.text.is_ascii_upper(bytes[window]) && rest_lower) {
+            return true
+        }
+        window += 1
+    }
+    false
+}
+
+/// The code point offset of byte `byte` of the line.
+pub fn LineTokenizer.char_offset(t: LineTokenizer, byte: u64) -> u64 {
+    if t.ascii {
+        return byte
+    }
+    if byte < t.byte_to_char.len() { t.byte_to_char[byte] } else { t.chars.len() }
+}

@@ -1,0 +1,362 @@
+// A small gitignore-style matcher. The common shapes are answered by
+// comparing the glob directly against the candidate path.
+namespace spellr.pattern
+
+priv struct Rule {
+    positive: bool
+    directory_only: bool
+    /// The text after `#!:`, for a shebang rule; empty otherwise.
+    shebang: Option<str>
+    /// Match the whole candidate path rather than only its last component.
+    whole_path: bool
+    glob: Glob
+    /// The directory a nested .gitignore lives in, without a trailing slash;
+    /// empty for rules that apply from the root. A scoped rule only sees paths
+    /// inside that directory, relative to it.
+    base: str
+}
+
+/// A glob compiled once. Most patterns are a plain name or `*.ext`, which
+/// need no glob matching at all.
+priv enum Glob {
+    Literal(str)
+    /// `*` followed by a plain suffix, matched against a last component
+    /// (which has no `/` for the `*` to stop at).
+    Suffix(str)
+    /// A general glob, as code points.
+    General(Vec<u32>)
+}
+
+priv fn plain(text: str) -> bool {
+    !text.contains("*") && !text.contains("?") && !text.contains("[")
+}
+
+priv fn Glob.compile(pattern: str, whole_path: bool) -> Glob {
+    if plain(pattern) {
+        return .Literal(pattern.clone())
+    }
+    if pattern.starts_with("*") && !whole_path {
+        let suffix: str = pattern[1..].clone()
+        if plain(suffix) {
+            return .Suffix(suffix)
+        }
+    }
+    .General(units(pattern))
+}
+
+priv fn units(text: str) -> Vec<u32> {
+    let result: Vec<u32> = Vec.with_capacity(text.len())
+    for c in text.chars() {
+        let unit: u32 = c
+        result.push(unit)
+    }
+    result
+}
+
+priv fn Glob.matches(g: Glob, text: str) -> bool {
+    match g {
+        .Literal(literal) => literal == text,
+        .Suffix(suffix) => text.ends_with(suffix),
+        .General(pattern) => {
+            let chars = units(text)
+            glob(pattern, chars)
+        }
+    }
+}
+
+pub struct PatternSet {
+    rules: Vec<Rule> = []
+}
+
+pub fn PatternSet.empty() -> PatternSet {
+    PatternSet { rules: [] }
+}
+
+pub fn PatternSet.from(patterns: Vec<str>) -> PatternSet {
+    let set = PatternSet.empty()
+    for pattern in patterns {
+        set.add(pattern)
+    }
+    set
+}
+
+pub fn PatternSet.is_empty(set: PatternSet) -> bool {
+    set.rules.is_empty()
+}
+
+pub fn PatternSet.add(mut set: PatternSet, pattern: str) {
+    set.add_within(pattern, "")
+}
+
+priv fn trim_slashes(s: str) -> str {
+    let start: u64 = 0
+    let end = s.len()
+    while start < end && s.byte(start) == '/' {
+        start += 1
+    }
+    while end > start && s.byte(end - 1) == '/' {
+        end -= 1
+    }
+    s[start..end].clone()
+}
+
+/// Adds a rule that applies inside `base` only, as a line of the
+/// .gitignore in that directory does.
+pub fn PatternSet.add_within(mut set: PatternSet, pattern: str, base: str) {
+    let trimmed: view str = spellr.text.trim(pattern)
+    if trimmed.is_empty() {
+        return
+    }
+    if trimmed.starts_with("#!:") {
+        let shebang: str = trimmed[3..].clone()
+        set.rules.push(Rule {
+            positive: true
+            directory_only: false
+            shebang: .Some(shebang)
+            whole_path: false
+            glob: .Literal("")
+            base: ""
+        })
+        return
+    }
+    if trimmed.starts_with("#") {
+        return
+    }
+    let start: u64 = 0
+    let end = trimmed.len()
+    let positive = true
+    if trimmed.starts_with("!") {
+        positive = false
+        start = 1
+    }
+    let directory_only = end > start && trimmed.byte(end - 1) == '/'
+    if directory_only {
+        end -= 1
+    }
+    let anchored = end > start && trimmed.byte(start) == '/'
+    if anchored {
+        start += 1
+    }
+    if start >= end {
+        return
+    }
+    let text: str = trimmed[start..end].clone()
+    let whole_path = anchored || text.contains("/")
+    let glob = Glob.compile(text, whole_path)
+    set.rules.push(Rule {
+        positive
+        directory_only
+        shebang: .None
+        whole_path
+        glob
+        base: trim_slashes(base)
+    })
+}
+
+/// FastIgnore's shebang rule: only for a file whose name has no `.`, and
+/// the first line must match `/\A#!.*\bNAME\b/i`.
+pub fn shebang_matches(name: str, candidate: str, line: str) -> bool {
+    let candidate_bytes: [u8] = candidate
+    let at = candidate_bytes.len()
+    while at > 0 && candidate_bytes[at - 1] != '/' {
+        at -= 1
+        if candidate_bytes[at] == '.' {
+            return false
+        }
+    }
+    let bytes: [u8] = line
+    let wanted: [u8] = name
+    if bytes.len() < 2 || bytes[0] != '#' || bytes[1] != '!' || wanted.len() == 0 {
+        return false
+    }
+    let start: u64 = 2
+    while start + wanted.len() <= bytes.len() {
+        if bytes[start] == '\n' {
+            return false
+        }
+        let same = true
+        let i: u64 = 0
+        while i < wanted.len() {
+            if std.text.ascii_lower(bytes[start + i]) != std.text.ascii_lower(wanted[i]) {
+                same = false
+                break
+            }
+            i += 1
+        }
+        if same && boundary(bytes, start) && boundary(bytes, start + wanted.len()) {
+            return true
+        }
+        start += 1
+    }
+    false
+}
+
+priv fn word_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b >= 128
+}
+
+/// Whether a regex `\b` holds at `at`: between a word and a non-word
+/// character.
+priv fn boundary(bytes: [u8], at: u64) -> bool {
+    let before = at > 0 && word_byte(bytes[at - 1])
+    let after = at < bytes.len() && word_byte(bytes[at])
+    before != after
+}
+
+priv fn rule_matches(rule: Rule, candidate: str, is_directory: bool, first_line: Option<str>) -> bool {
+    if rule.shebang is .Some(shebang) {
+        // File-only in FastIgnore: never matches a directory above the file.
+        return !is_directory && first_line is .Some(line) && shebang_matches(shebang, candidate, line)
+    }
+    if rule.directory_only && !is_directory {
+        return false
+    }
+    if rule.whole_path {
+        return rule.glob.matches(candidate)
+    }
+    let name_start: u64 = loop (at: u64 = candidate.len()) {
+        if at == 0 { break 0 }
+        if candidate.byte(at - 1) == '/' { break at }
+        continue(at - 1)
+    }
+    let name: view str = candidate[name_start..]
+    rule.glob.matches(name)
+}
+
+/// The rule's view of `candidate`: relative to its base, or `.None` when
+/// the candidate is not inside that base.
+priv fn scoped(rule: Rule, candidate: str) -> Option<view str> from { candidate } {
+    if rule.base.is_empty() {
+        return .Some(candidate[0..candidate.len()])
+    }
+    let base_len = rule.base.len()
+    if candidate.len() > base_len + 1 && candidate.starts_with(rule.base) && candidate.byte(base_len) == '/' {
+        return .Some(candidate[base_len + 1..])
+    }
+    .None
+}
+
+/// Whether the last rule matching `path` (or one of its ancestors) is
+/// positive, or `.None` when no rule matches: later rules override
+/// earlier ones, as in a gitignore file.
+pub fn PatternSet.last_match(set: PatternSet, path: str, directory: bool, first_line: Option<str>) -> Option<bool> {
+    let result: Option<bool> = .None
+    for rule in set.rules {
+        // Each directory above `path`, then `path` itself.
+        let at: u64 = 0
+        while at <= path.len() {
+            let is_last = at == path.len()
+            if !is_last && path.byte(at) != '/' {
+                at += 1
+                continue
+            }
+            let candidate: view str = path[0..at]
+            let is_directory = if is_last { directory } else { true }
+            if scoped(rule, candidate) is .Some(relative) {
+                if rule_matches(rule, relative, is_directory, first_line) {
+                    result = .Some(rule.positive)
+                }
+            }
+            at += 1
+        }
+    }
+    result
+}
+
+pub fn PatternSet.allows(set: PatternSet, path: str, directory: bool, first_line: Option<str>) -> bool {
+    set.rules.is_empty() || set.last_match(path, directory, first_line) == Option<bool>.Some(true)
+}
+
+pub fn PatternSet.ignores(set: PatternSet, path: str, directory: bool, first_line: Option<str>) -> bool {
+    set.last_match(path, directory, first_line) == Option<bool>.Some(true)
+}
+
+pub fn glob_match(pattern: str, text: str) -> bool {
+    glob(units(pattern), units(text))
+}
+
+priv fn glob(pattern: [u32], text: [u32]) -> bool {
+    if pattern.is_empty() {
+        return text.is_empty()
+    }
+    let first = pattern[0]
+    let slash: u32 = '/'
+    if first == '*' {
+        if pattern.len() > 1 && pattern[1] == '*' {
+            if pattern.len() > 2 && pattern[2] == slash {
+                let rest: [u32] = pattern[3..]
+                if glob(rest, text) {
+                    return true
+                }
+                for index in 0..text.len() {
+                    if text[index] == slash && glob(rest, text[index + 1..]) {
+                        return true
+                    }
+                }
+                return false
+            }
+            for index in 0..=text.len() {
+                if glob(pattern[2..], text[index..]) {
+                    return true
+                }
+            }
+            return false
+        }
+        let index: u64 = 0
+        loop {
+            if glob(pattern[1..], text[index..]) {
+                return true
+            }
+            if index >= text.len() || text[index] == slash {
+                return false
+            }
+            index += 1
+        }
+    }
+    if first == '?' {
+        return !text.is_empty() && text[0] != slash && glob(pattern[1..], text[1..])
+    }
+    if first == '[' {
+        return bracket(pattern, text)
+    }
+    !text.is_empty() && text[0] == first && glob(pattern[1..], text[1..])
+}
+
+/// A `[...]` class at the start of `pattern`, then the rest of the glob.
+priv fn bracket(pattern: [u32], text: [u32]) -> bool {
+    if text.is_empty() {
+        return false
+    }
+    let target = text[0]
+    if target == '/' {
+        return false
+    }
+    let index: u64 = 1
+    let negated = index < pattern.len() && (pattern[index] == '!' || pattern[index] == '^')
+    if negated {
+        index += 1
+    }
+    let matched = false
+    let first = true
+    while index < pattern.len() {
+        if pattern[index] == ']' && !first {
+            break
+        }
+        if index + 1 < pattern.len() && pattern[index + 1] == '-' && index + 2 < pattern.len() && pattern[index + 2] != ']' {
+            if pattern[index] <= target && target <= pattern[index + 2] {
+                matched = true
+            }
+            index += 3
+        } else {
+            if pattern[index] == target {
+                matched = true
+            }
+            index += 1
+        }
+        first = false
+    }
+    if index >= pattern.len() {
+        return false
+    }
+    matched != negated && glob(pattern[index + 1..], text[1..])
+}

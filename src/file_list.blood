@@ -1,0 +1,171 @@
+// The files to check: everything under the working directory, honouring the
+// configured excludes and includes and git's ignore files (see gitignore.blood).
+namespace spellr.file_list
+
+/// The configured excludes and git's ignore rules, kept apart as the Ruby
+/// gem keeps them: a path is skipped if either ignores it, so a `!` line in a
+/// .gitignore cannot bring back a configured exclude. Both are off with
+/// `suppress_file_rules`.
+priv struct Ignore {
+    excludes: spellr.pattern.PatternSet
+    git: Option<spellr.gitignore.GitIgnore>
+}
+
+priv fn Ignore.new(c: spellr.config.Config) -> Ignore needs { std.sys.Env, std.sys.Fs } {
+    if c.suppress_file_rules {
+        return Ignore { excludes: spellr.pattern.PatternSet.empty(), git: .None }
+    }
+    Ignore {
+        excludes: spellr.pattern.PatternSet.from(c.excludes)
+        git: .Some(spellr.gitignore.GitIgnore.new(c.pwd))
+    }
+}
+
+/// Called on entering a directory, before its children are judged.
+priv fn Ignore.enter_directory(mut ig: Ignore, directory: str) needs { std.sys.Fs } {
+    if ig.git is .Some(_) {
+        let .Some(git) = std.mem.take(mut ig.git) else {
+            return
+        }
+        git.load_directory(directory)
+        ig.git = .Some(git)
+    }
+}
+
+priv fn Ignore.ignores(ig: Ignore, relative: str, directory: bool) -> bool {
+    if ig.excludes.ignores(relative, directory, .None) {
+        return true
+    }
+    ig.git is .Some(git) && git.ignores(relative, directory)
+}
+
+priv fn Ignore.ignores_file(mut ig: Ignore, path: str, relative: str) -> bool needs { std.sys.Fs } {
+    if ig.git is .Some(_) {
+        if std.mem.take(mut ig.git) is .Some(git) {
+            git.load_ancestors(path)
+            ig.git = .Some(git)
+        }
+    }
+    ig.ignores(relative, false)
+}
+
+/// Byte order, as Rust compares `OsStr`s on Unix.
+pub fn sort_bytes(mut items: Vec<str>) {
+    items.sort_by { a, b => std.bytes.cmp(a, b) }
+}
+
+pub fn list(patterns: Vec<str>, c: spellr.config.Config) -> Vec<spellr.file.File> needs { std.sys.Env, std.sys.Fs } {
+    let root: str = c.pwd.clone()
+    let ignore = Ignore.new(c)
+    let allow = if c.suppress_file_rules { spellr.pattern.PatternSet.empty() } else { spellr.pattern.PatternSet.from(c.includes) }
+
+    let candidates: Vec<str> = []
+    if patterns.is_empty() {
+        collect_directory(root, root, mut candidates, mut ignore)
+    } else {
+        for pattern in patterns {
+            expand(pattern, root, mut candidates, mut ignore)
+        }
+    }
+
+    let chosen: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for path in candidates {
+        if !seen.insert(path.clone()) {
+            continue
+        }
+        let relative = spellr.path.relative_path(path, root)
+        if ignore.ignores_file(path, relative) {
+            continue
+        }
+        if !allow.is_empty() && !allow.allows(relative, false, .None) {
+            continue
+        }
+        chosen.push(path.clone())
+    }
+    sort_bytes(mut chosen)
+    let files: Vec<spellr.file.File> = []
+    for path in chosen {
+        files.push(spellr.file.File.new(path, root))
+    }
+    files
+}
+
+/// A directory's entries as full paths, sorted by name.
+priv fn entries(directory: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let listed = std.sys.Fs.list(directory) ?? return .None
+    let names: Vec<str> = []
+    for entry in listed {
+        if entry.name != "." && entry.name != ".." {
+            names.push(entry.name.clone())
+        }
+    }
+    sort_bytes(mut names)
+    let paths: Vec<str> = []
+    for name in names {
+        paths.push(spellr.path.join(directory, name))
+    }
+    .Some(paths)
+}
+
+priv fn collect_directory(directory: str, root: str, mut result: Vec<str>, mut ignore: Ignore) needs { std.sys.Fs } {
+    let .Some(paths) = entries(directory) else {
+        return
+    }
+    ignore.enter_directory(directory)
+    for path in paths {
+        let relative = spellr.path.relative_path(path, root)
+        let st = std.sys.Fs.lstat(path) ?? continue
+        match st.kind {
+            .Symlink => result.push(path.clone()),
+            .Dir => {
+                if ignore.ignores(relative, true) {
+                    continue
+                }
+                collect_directory(path, root, mut result, mut ignore)
+            }
+            _ => result.push(path.clone()),
+        }
+    }
+}
+
+priv fn expand(pattern: str, root: str, mut result: Vec<str>, mut ignore: Ignore) needs { std.sys.Fs } {
+    let absolute = if pattern.starts_with("/") { pattern.clone() } else { spellr.path.join(root, pattern) }
+    if (try std.sys.Fs.lstat(absolute)) is .Ok(st) {
+        if st.kind is .Dir {
+            collect_directory(absolute, root, mut result, mut ignore)
+        } else {
+            result.push(absolute)
+        }
+        return
+    }
+
+    let all: Vec<str> = []
+    walk_all(root, mut all)
+    if pattern.starts_with("/") || pattern.contains("/") {
+        for path in all {
+            if spellr.pattern.glob_match(absolute, path) {
+                result.push(path.clone())
+            }
+        }
+    } else {
+        for path in all {
+            let name: str = spellr.path.file_name(path).to_owned()
+            if spellr.pattern.glob_match(pattern, name) {
+                result.push(path.clone())
+            }
+        }
+    }
+}
+
+priv fn walk_all(directory: str, mut result: Vec<str>) needs { std.sys.Fs } {
+    let .Some(paths) = entries(directory) else {
+        return
+    }
+    for path in paths {
+        result.push(path.clone())
+        if (try std.sys.Fs.lstat(path)) is .Ok(st) && st.kind is .Dir {
+            walk_all(path, mut result)
+        }
+    }
+}

@@ -1,0 +1,135 @@
+// Paths as text, with the behaviour of Rust's `Path` and `PathBuf` that the
+// original relied on: `join`, `parent`, `file_name`, component-wise
+// `starts_with`, and the relative path a report shows.
+namespace spellr.path
+
+/// `PathBuf::join`: an absolute `child` replaces `base`.
+pub fn join(base: str, child: str) -> str {
+    if child.starts_with("/") || base.is_empty() {
+        return child.clone()
+    }
+    let result: str = base.clone()
+    if !base.ends_with("/") {
+        result.push("/")
+    }
+    result.push(child)
+    result
+}
+
+/// The end of `p` without trailing slashes, keeping a lone root.
+priv fn trimmed_end(p: str) -> u64 {
+    let end = p.len()
+    while end > 1 && p.byte(end - 1) == '/' {
+        end -= 1
+    }
+    end
+}
+
+/// `Path::parent`: `.None` for `/` and the empty path.
+pub fn parent(p: str) -> Option<view str> from { p } {
+    let end = trimmed_end(p)
+    if end == 0 || (end == 1 && p.byte(0) == '/') {
+        return .None
+    }
+    // Drop the last component, then the separators before it.
+    let cut = end
+    while cut > 0 && p.byte(cut - 1) != '/' {
+        cut -= 1
+    }
+    let stop = cut
+    while stop > 1 && p.byte(stop - 1) == '/' {
+        stop -= 1
+    }
+    if stop == 1 && p.byte(0) == '/' {
+        return .Some(p[0..1])
+    }
+    if cut == 0 {
+        return .Some(p[0..0])
+    }
+    .Some(p[0..stop])
+}
+
+/// `Path::file_name`: the last component, if it is a normal one.
+pub fn file_name(p: str) -> view str from { p } {
+    let end = trimmed_end(p)
+    let start = end
+    while start > 0 && p.byte(start - 1) != '/' {
+        start -= 1
+    }
+    let name: view str = p[start..end]
+    if name == "." || name == ".." || name == "/" {
+        return p[0..0]
+    }
+    name
+}
+
+/// The components Rust's `Path::components` yields, as text: `/` for the
+/// root, and no `.` except a leading one.
+pub fn components(p: str) -> Vec<str> {
+    let result: Vec<str> = []
+    if p.starts_with("/") {
+        result.push("/")
+    }
+    let at: u64 = 0
+    while at < p.len() {
+        while at < p.len() && p.byte(at) == '/' {
+            at += 1
+        }
+        let start = at
+        while at < p.len() && p.byte(at) != '/' {
+            at += 1
+        }
+        if start == at {
+            continue
+        }
+        let part: str = p[start..at].clone()
+        if part == "." && !(start == 0) {
+            continue
+        }
+        result.push(part)
+    }
+    result
+}
+
+/// The path with its components joined back by single slashes, which is
+/// how two `PathBuf`s that compare equal are spelled alike.
+pub fn normalized(p: str) -> str {
+    let parts = components(p)
+    let result: str = ""
+    for i in 0..parts.len() {
+        if i > 0 && !(i == 1 && parts[0] == "/") {
+            result.push("/")
+        }
+        result.push(parts[i])
+    }
+    result
+}
+
+/// `Path::starts_with`: whole components only.
+pub fn starts_with(p: str, base: str) -> bool {
+    let parts = components(p)
+    let prefix = components(base)
+    if prefix.len() > parts.len() {
+        return false
+    }
+    for i in 0..prefix.len() {
+        if parts[i] != prefix[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// The path a report shows: `path` relative to `root` when it is inside,
+/// `.` for the root itself, else the path unchanged.
+pub fn relative_path(path: str, root: str) -> str {
+    let base_end = trimmed_end(root)
+    let base: view str = root[0..base_end]
+    if path.len() > base.len() && path.starts_with(base) && path.byte(base.len()) == '/' {
+        return path[base.len() + 1..].clone()
+    }
+    if path == base {
+        return "."
+    }
+    path.clone()
+}

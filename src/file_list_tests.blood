@@ -1,0 +1,101 @@
+namespace spellr.file_list
+
+priv fn setup(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in ["foo.rb", "foo/bar.txt", "spec/foo_spec.rb"] {
+        let path = spellr.path.join(root, name)
+        if spellr.path.parent(path) is .Some(parent) {
+            std.sys.Fs.make_dir_all(parent)?
+        }
+        std.sys.write_text(path, "")?
+    }
+}
+
+priv fn listed(root: str, patterns: Vec<str>, suppress: bool) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let c = spellr.config.Config.load(root, .None)
+    c.suppress_file_rules = suppress
+    let result: Vec<str> = []
+    for file in list(patterns, c) {
+        result.push(file.relative.clone())
+    }
+    sort_bytes(mut result)
+    result
+}
+
+test "lists everything, and filters with a glob" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-files")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        setup(root)?
+        assert listed(root, [], false) == ["foo.rb", "foo/bar.txt", "spec/foo_spec.rb"]
+        assert listed(root, ["*.rb"], false) == ["foo.rb", "spec/foo_spec.rb"]
+        assert listed(root, ["*_spec.rb"], false) == ["spec/foo_spec.rb"]
+        let absolute = spellr.path.join(root, "foo.rb")
+        assert listed(root, [absolute], false) == ["foo.rb"]
+    }
+}
+
+test "honours gitignore including a negation" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-files")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        setup(root)?
+        std.sys.write_text(spellr.path.join(root, ".gitignore"), "foo*\n!spec/foo*\n")?
+        assert listed(root, [], false) == [".gitignore", "spec/foo_spec.rb"]
+    }
+}
+
+test "honours nested gitignores and info exclude" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-files")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        setup(root)?
+        std.sys.Fs.make_dir_all(spellr.path.join(root, ".jj/repo"))?
+        std.sys.write_text(spellr.path.join(root, ".jj/.gitignore"), "/*\n")?
+        std.sys.write_text(spellr.path.join(root, ".jj/repo/store"), "")?
+        std.sys.write_text(spellr.path.join(root, "spec/.gitignore"), "*.rb\n")?
+        std.sys.Fs.make_dir_all(spellr.path.join(root, ".git/info"))?
+        std.sys.write_text(spellr.path.join(root, ".git/info/exclude"), "foo.rb\n")?
+        assert listed(root, [], false) == ["foo/bar.txt", "spec/.gitignore"]
+        // a file named on the command line still sees its directory's rules
+        assert listed(root, ["spec/foo_spec.rb"], false).is_empty()
+    }
+}
+
+test "a gitignore negation does not undo an exclude" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-files")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        setup(root)?
+        std.sys.write_text(spellr.path.join(root, ".spellr.yml"), "excludes:\n  - foo.rb\n")?
+        std.sys.write_text(spellr.path.join(root, ".gitignore"), "!foo.rb\n")?
+        assert listed(root, [], false) == [".gitignore", ".spellr.yml", "foo/bar.txt", "spec/foo_spec.rb"]
+    }
+}
+
+test "honours excludes unless file rules are suppressed" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-files")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        setup(root)?
+        std.sys.write_text(spellr.path.join(root, ".spellr.yml"), "excludes:\n  - foo.rb\n  - '*.txt'\n")?
+        assert listed(root, [], false) == [".spellr.yml", "spec/foo_spec.rb"]
+        assert listed(root, [], true) == [".spellr.yml", "foo.rb", "foo/bar.txt", "spec/foo_spec.rb"]
+    }
+}
+
+test "default exclusions apply to an explicit path" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-files")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        std.sys.Fs.make_dir_all(spellr.path.join(root, ".git"))?
+        std.sys.write_text(spellr.path.join(root, ".git/COMMIT_EDITMSG"), "")?
+        assert listed(root, [".git/COMMIT_EDITMSG"], false).is_empty()
+        assert listed(root, [".git/COMMIT_EDITMSG"], true) == [".git/COMMIT_EDITMSG"]
+    }
+}

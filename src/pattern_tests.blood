@@ -1,0 +1,59 @@
+namespace spellr.pattern
+
+test "gitignore shapes" {
+    let set = PatternSet.from(["*.png", "!keep.png"])
+    assert set.ignores("a/b/x.png", false, .None)
+    assert !set.ignores("a/b/keep.png", false, .None)
+    assert !set.ignores("a/b/x.rb", false, .None)
+}
+
+test "directories and ancestors" {
+    let set = PatternSet.from([".git/"])
+    assert set.ignores("project/.git", true, .None)
+    assert set.ignores("project/.git/config", false, .None)
+    assert !set.ignores("project/.gitignore", false, .None)
+}
+
+test "glob basics" {
+    assert glob_match("*.rs", "main.rs")
+    assert !glob_match("*.rs", "src/main.rs")
+    assert glob_match("src/*.rs", "src/lib.rs")
+    assert !glob_match("src/*.rs", "src/nested/lib.rs")
+    assert glob_match("src/**/*.rs", "src/nested/lib.rs")
+    assert glob_match("**/*.rs", "lib.rs")
+    assert glob_match("file?.txt", "file1.txt")
+    assert glob_match("[ab]c", "bc")
+    assert !glob_match("[!ab]c", "bc")
+    assert glob_match("caf\u{e9}?", "caf\u{e9}s")
+    assert glob_match("[a-c]x", "bx")
+}
+
+test "include rules allow only a positive match" {
+    let allow = PatternSet.from(["*.rb"])
+    assert allow.allows("a/x.rb", false, .None)
+    assert !allow.allows("a/x.txt", false, .None)
+    assert PatternSet.empty().allows("anything", false, .None)
+}
+
+test "anchored, scoped and shebang rules" {
+    let set = PatternSet.empty()
+    set.add("/top.txt")
+    set.add_within("*.log", "sub/")
+    set.add("#!:ruby")
+    assert set.ignores("top.txt", false, .None)
+    assert !set.ignores("a/top.txt", false, .None)
+    assert set.ignores("sub/x.log", false, .None)
+    assert !set.ignores("x.log", false, .None)
+    assert set.ignores("bin/tool", false, .Some("#!/usr/bin/env ruby"))
+    assert !set.ignores("bin/tool", false, .Some("#!/bin/sh"))
+}
+
+test "shebang rules follow FastIgnore" {
+    assert shebang_matches("sh", "bin/tool", "#!/bin/sh")
+    assert shebang_matches("bash", "tool", "#!/usr/bin/env BASH -e")
+    assert !shebang_matches("sh", "hooks/update.sample", "#!/bin/sh")
+    assert !shebang_matches("sh", "tool", "#!/bin/zsh")
+    assert !shebang_matches("sh", "tool", "#!/bin/shell")
+    assert !shebang_matches("sh", "tool", "# !/bin/sh")
+    assert shebang_matches("ruby", "a.dir/tool", "#!/usr/bin/env ruby")
+}

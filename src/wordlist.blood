@@ -1,0 +1,164 @@
+// Wordlists: sorted, newline-separated words, searched in place. Bundled
+// lists are the embedded text (or a SPELLR_LIB tree); project lists live in
+// `.spellr_wordlists/` and can have words added.
+namespace spellr.wordlist
+
+pub enum Source {
+    Bundled
+    Project(str)
+}
+
+pub struct Wordlist {
+    pub label: str
+    pub source: Source
+    /// The list's text; empty when the file is missing.
+    pub text: str
+}
+
+pub fn Wordlist.bundled(lib: spellr.library.Library, relative: str) -> Wordlist needs { std.sys.Fs } {
+    let text = lib.read(relative) ?? ""
+    Wordlist { label: relative.clone(), source: .Bundled, text }
+}
+
+pub fn Wordlist.project(path: str, label: str) -> Wordlist needs { std.sys.Fs } {
+    Wordlist { label: label.clone(), source: .Project(path.clone()), text: read_project(path) }
+}
+
+priv fn read_project(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) ?? return ""
+    std.text.from_utf8_lossy(bytes)
+}
+
+pub fn Wordlist.byte_len(w: Wordlist) -> u64 {
+    w.text.len()
+}
+
+pub fn Wordlist.is_project(w: Wordlist) -> bool {
+    w.source is .Project(_)
+}
+
+/// A line without its trailing carriage returns.
+priv fn trim_cr_end(text: [u8], start: u64, stop: u64) -> u64 {
+    let end = stop
+    while end > start && text[end - 1] == '\r' {
+        end -= 1
+    }
+    end
+}
+
+/// Binary search over byte offsets: probe the middle byte, widen to the
+/// line holding it, and keep `low` and `high` on line boundaries.
+pub fn includes(text: [u8], needle: [u8]) -> bool {
+    let low: u64 = 0
+    let high = text.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        let start = middle
+        while start > low && text[start - 1] != '\n' {
+            start -= 1
+        }
+        let stop = std.bytes.find_byte(text, start, high, '\n')
+        let end = trim_cr_end(text, start, stop)
+        let ordering = if end == start {
+            Ordering.Less
+        } else {
+            std.bytes.cmp(text[start..end], needle)
+        }
+        match ordering {
+            .Equal => return true,
+            .Less => low = stop + 1,
+            .Greater => high = start,
+        }
+    }
+    false
+}
+
+pub fn Wordlist.includes(w: Wordlist, term: str) -> bool {
+    includes(w.text, term)
+}
+
+/// Adds `term` (normalised) to the file of a project list, read afresh,
+/// keeping it sorted; returns the new text. Bundled lists are left alone.
+pub fn add_to_project(w: Wordlist, term: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let normalized = spellr.normalize.normalize(term)
+    let .Project(path) = w.source else {
+        return .None
+    }
+    let words: Vec<str> = []
+    let current = read_project(path)
+    for line in current.lines() {
+        if !line.is_empty() {
+            words.push(line.clone())
+        }
+    }
+    // Rust's `binary_search` then `insert`: the list is assumed sorted.
+    let low: u64 = 0
+    let high = words.len()
+    let found = false
+    while low < high {
+        let middle = low + (high - low) / 2
+        match std.bytes.cmp(words[middle], normalized) {
+            .Equal => {
+                found = true
+                low = middle
+                break
+            }
+            .Less => low = middle + 1,
+            .Greater => high = middle,
+        }
+    }
+    if !found {
+        words.insert(low, normalized) ?? ()
+    }
+    if spellr.path.parent(path) is .Some(parent) && !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let text = std.text.join(words, "\n")
+    if !text.is_empty() {
+        text.push("\n")
+    }
+    spellr.file.write_in_place(path, text)?
+    .Some(text)
+}
+
+/// Wordlist membership per normalised term, kept by each worker so lists
+/// can be shared read-only: removing it makes repeated text several times
+/// slower.
+pub struct Memo {
+    known: Vec<Map<str, bool>>
+}
+
+pub fn Memo.new(count: u64) -> Memo {
+    let known: Vec<Map<str, bool>> = []
+    for _ in 0..count {
+        known.push(Map.new())
+    }
+    Memo { known }
+}
+
+/// Record that list `index` now holds `term`, after it was added.
+pub fn Memo.learn(mut memo: Memo, index: u64, term: str) {
+    while memo.known.len() <= index {
+        memo.known.push(Map.new())
+    }
+    memo.known[index].insert(term.clone(), true)
+}
+
+/// Forget what is cached for list `index`, after it changes.
+pub fn Memo.forget(mut memo: Memo, index: u64) {
+    if index < memo.known.len() {
+        memo.known[index] = Map.new()
+    }
+}
+
+pub fn Memo.includes(mut memo: Memo, lists: Vec<Wordlist>, index: u64, term: view str) -> bool {
+    while memo.known.len() < lists.len() {
+        memo.known.push(Map.new())
+    }
+    if memo.known[index].get_view(term) is .Some(answer) {
+        return answer.to_owned()
+    }
+    let answer = lists[index].includes(term)
+    memo.known[index].insert(term.to_owned(), answer)
+    answer
+}

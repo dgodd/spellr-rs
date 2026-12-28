@@ -1,0 +1,95 @@
+namespace spellr.report
+
+/// Answer the prompts for one unknown word, `wrod`, the whole of typo.txt.
+priv fn scripted_call(root: str, answers: Vec<str>, times: u64) -> (Report, Vec<Option<u64>>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let c = spellr.config.Config.load(root, .None)
+    let file = spellr.file.File.new(spellr.path.join(root, "typo.txt"), root)
+    let memo = spellr.wordlist.Memo.new(c.wordlists.len())
+    let r = Report.new(.Interactive)
+    r.live = false
+    r.scripted = true
+    r.answers = answers.clone()
+    r.begin_file(c.wordlists_for("typo.txt", .Some("wrod")))
+    let line: str = "wrod\n"
+    let results: Vec<Option<u64>> = []
+    for _ in 0..times {
+        let token = spellr.token.Token { text: line[0..4], line_text: line, line_number: 1, char_offset: 0, byte_offset: 0, absolute_byte_offset: 0, file }
+        results.push(r.call(token, c, mut memo))
+    }
+    (move r, results)
+}
+
+priv fn setup(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(spellr.path.join(dir, "typo.txt"), "wrod\n")?
+}
+
+test "counts and plurals" {
+    assert pluralize("file", 1) == "1 file"
+    assert pluralize("error", 0) == "0 errors"
+    assert key("abc") == "[\x1b[1;39ma\x1b[0m]bc"
+    let a = Report.new(.Normal)
+    let b = Report.new(.Normal)
+    b.exit_code = 1
+    b.counts.checked = 2
+    b.stdout = "one\n"
+    a.merge(b)
+    a.merge(Report.new(.Normal))
+    assert a.exit_code == 1
+    assert a.counts.checked == 2
+    assert a.stdout == "one\n"
+}
+
+test "interactive skip, replace and add" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-report")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        let typo = spellr.path.join(root, "typo.txt")
+
+        setup(root)?
+        let (skipped, r1) = scripted_call(root, ["s"], 1)
+        assert r1[0] is .None
+        assert skipped.counts.total_skipped == 1
+        assert skipped.stdout.contains("Skipped")
+        assert std.sys.Fs.read_text(typo)? == "wrod\n"
+
+        let (suggested, r2) = scripted_call(root, ["1"], 1)
+        assert r2[0] == Option<u64>.Some(1)
+        assert suggested.counts.total_fixed == 1
+        assert std.sys.Fs.read_text(typo)? == "word\n"
+
+        setup(root)?
+        let (typed, _) = scripted_call(root, ["r", "words"], 1)
+        assert typed.counts.total_fixed == 1
+        assert std.sys.Fs.read_text(typo)? == "words\n"
+
+        setup(root)?
+        let (added, r4) = scripted_call(root, ["a"], 1)
+        assert r4[0] == Option<u64>.Some(1)
+        assert added.counts.total_added == 1
+        assert std.sys.Fs.read_text(spellr.path.join(root, ".spellr_wordlists/english.txt"))?.contains("wrod")
+    }
+}
+
+test "interactive help, global skip and end of input" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-report")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        setup(root)?
+        let (helped, _) = scripted_call(root, ["h", "s"], 1)
+        assert helped.counts.total_skipped == 1
+        assert helped.stdout.contains("Add the word to a word list")
+
+        let (global, _) = scripted_call(root, ["S"], 2)
+        assert global.counts.total_skipped == 2
+        assert global.stdout.contains("Automatically skipped")
+
+        let (ended, results) = scripted_call(root, [], 2)
+        assert ended.stopped
+        assert results[0] is .None && results[1] is .None
+
+        let (quit, _) = scripted_call(root, ["q"], 1)
+        assert quit.quit
+    }
+}

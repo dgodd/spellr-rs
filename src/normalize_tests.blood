@@ -1,0 +1,24 @@
+namespace spellr.normalize
+
+test "folds case and typographic apostrophes" {
+    assert normalize("Hello") == "hello"
+    assert normalize("DVD\u{2019}s") == "dvd's"
+    assert normalize("  Caf\u{e9}  ") == "caf\u{e9}"
+}
+
+test "folds non-ASCII case" {
+    assert normalize("\u{c9}COLE") == "\u{e9}cole"
+    assert normalize("Caf\u{e9}") == "caf\u{e9}"
+    assert normalize("\u{130}") == "i\u{307}"
+}
+
+test "trims and folds edges" {
+    assert normalize("   \t") == ""
+    assert normalize("\u{2019}word\u{2019}") == "'word'"
+}
+
+test "already normal terms are recognised" {
+    assert already_normalized("already")
+    assert !already_normalized("Upper")
+    assert !already_normalized(" x")
+}

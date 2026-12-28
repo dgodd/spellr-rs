@@ -1,0 +1,57 @@
+namespace spellr.yaml
+
+test "parses maps, sequences and scalars" {
+    let document = parse("a: 1\nb:\n  - x\n  - y\nc:\n  d: true\n  e: 1.5\n")
+    let a = document.get("a")
+    assert a is .Some(v) && v.as_i64() == Option<i64>.Some(1)
+    let b = document.get("b")
+    assert b is .Some(v) && v.string_list() == ["x", "y"]
+    let c = document.get("c")
+    assert c is .Some(v) && v.get("d") is .Some(d) && d.as_bool() == Option<bool>.Some(true)
+    assert c is .Some(v) && v.get("e") is .Some(e) && e.as_f64() == Option<f64>.Some(1.5)
+}
+
+test "merge unions arrays and merges maps" {
+    let default = parse("a: 1\nlist:\n  - x\nmap:\n  one: 1\n")
+    let project = parse("list:\n  - y\nmap:\n  two: 2\n")
+    let merged = merge(default, project)
+    assert merged.get("a") is .Some(v) && v.as_i64() == Option<i64>.Some(1)
+    assert merged.get("list") is .Some(v) && v.string_list() == ["x", "y"]
+    assert merged.get("map") is .Some(m) && m.get("one") is .Some(v) && v.as_i64() == Option<i64>.Some(1)
+    assert merged.get("map") is .Some(m) && m.get("two") is .Some(v) && v.as_i64() == Option<i64>.Some(2)
+}
+
+test "a missing project keeps the defaults" {
+    let default = parse("a: 1\n")
+    let left = merge(default, Yaml.Null)
+    assert left.get("a") is .Some(v) && v.as_i64() == Option<i64>.Some(1)
+    let right = merge(Yaml.Null, default)
+    assert right.get("a") is .Some(v) && v.as_i64() == Option<i64>.Some(1)
+}
+
+test "quotes, comments, flow collections and same-indent sequences" {
+    let document = parse("# heading\nkey: 'it''s' # trailing\nq: \"a\\tb\\\"c\"\nflow: [x, 'y, z', 3]\nmap: {a: 1, b: two}\nlist:\n- one\n- two\nhash: '#not a comment'\n")
+    assert document.get("key") is .Some(v) && v.as_str() is .Some(s) && s == "it's"
+    assert document.get("q") is .Some(v) && v.as_str() is .Some(s) && s == "a\tb\"c"
+    assert document.get("flow") is .Some(v) && v.string_list() == ["x", "y, z"]
+    assert document.get("map") is .Some(m) && m.get("b") is .Some(v) && v.as_str() is .Some(s) && s == "two"
+    assert document.get("list") is .Some(v) && v.string_list() == ["one", "two"]
+    assert document.get("hash") is .Some(v) && v.as_str() is .Some(s) && s == "#not a comment"
+}
+
+test "scalars follow Rust's integer and float parsing" {
+    assert parse_scalar("-12").as_i64() == Option<i64>.Some(-12)
+    assert parse_scalar("+7").as_i64() == Option<i64>.Some(7)
+    assert parse_scalar("1e3").as_f64() == Option<f64>.Some(1000.0)
+    assert parse_scalar("0.25").as_f64() == Option<f64>.Some(0.25)
+    assert parse_scalar("1.2.3").as_str() is .Some(s) && s == "1.2.3"
+    assert parse_scalar("99999999999999999999").as_str() is .Some(s) && s == "99999999999999999999"
+    assert parse_scalar("~") is .Null
+}
+
+test "sequence items can hold maps" {
+    let document = parse("items:\n  - name: a\n    size: 1\n  - name: b\n")
+    let items = document.get("items")
+    assert items is .Some(v) && v is .Seq(list) && list.len() == 2
+    assert items is .Some(v) && v is .Seq(list) && list[0].get("size") is .Some(s) && s.as_i64() == Option<i64>.Some(1)
+}

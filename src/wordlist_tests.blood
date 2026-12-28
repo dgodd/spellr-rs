@@ -1,0 +1,118 @@
+namespace spellr.wordlist
+
+/// The non-empty lines, decoded, for suggestions.
+priv fn words_in(w: Wordlist) -> Vec<str> {
+    let result: Vec<str> = []
+    let text: view str = w.text
+    let at: u64 = 0
+    while at < text.len() {
+        let start = at
+        let stop = std.bytes.find_byte(text, at, text.len(), '\n')
+        at = stop + 1
+        let end = trim_cr_end(text, start, stop)
+        if end > start {
+            result.push(text[start..end].clone())
+        }
+    }
+    result
+}
+
+priv fn listed(text: str) -> Wordlist {
+    Wordlist { label: "test", source: .Bundled, text: text.clone() }
+}
+
+test "membership handles CRLF and a missing trailing newline" {
+    let crlf = listed("bar\r\nfoo\r\n")
+    assert crlf.includes("bar")
+    assert crlf.includes("foo")
+    assert !crlf.includes("baz")
+    assert words_in(crlf) == ["bar", "foo"]
+    let no_newline = listed("bar\nfoo")
+    assert no_newline.includes("bar")
+    assert no_newline.includes("foo")
+    assert words_in(no_newline) == ["bar", "foo"]
+}
+
+test "membership finds every word and nothing between" {
+    let words: Vec<str> = []
+    for index in 0u64..500 {
+        let word: str = "w"
+        let n = index * 2
+        if n < 10 { word.push("000") } else if n < 100 { word.push("00") } else if n < 1000 { word.push("0") }
+        word.push_u64(n)
+        words.push(word)
+    }
+    let joined = std.text.join(words, "\n")
+    let with_newline: str = joined.clone()
+    with_newline.push("\n")
+    let crlf: str = std.text.join(words, "\r\n")
+    crlf.push("\r\n")
+    for text in [joined, with_newline, crlf] {
+        let list = listed(text)
+        for index in 0u64..1000 {
+            let term: str = "w"
+            if index < 10 { term.push("000") } else if index < 100 { term.push("00") } else if index < 1000 { term.push("0") }
+            term.push_u64(index)
+            assert list.includes(term) == (index % 2 == 0)
+        }
+        for absent in ["", "a", "w", "w00000", "w0998x", "x", "\u{e9}"] {
+            assert !list.includes(absent)
+        }
+        assert words_in(list).len() == 500
+    }
+}
+
+test "membership handles blank and single lines" {
+    let leading_blank = listed("\n\nbar\nfoo\n")
+    assert leading_blank.includes("bar")
+    assert leading_blank.includes("foo")
+    assert !leading_blank.includes("")
+    assert words_in(leading_blank) == ["bar", "foo"]
+    let single = listed("word")
+    assert single.includes("word")
+    assert !single.includes("wo")
+    assert !single.includes("words")
+    let empty = listed("")
+    assert !empty.includes("anything")
+    assert words_in(empty).is_empty()
+}
+
+test "the embedded english list is searchable" {
+    provide { std.sys.Host } {
+        let list = Wordlist.bundled(spellr.library.Library.Embedded, spellr.library.wordlist("english"))
+        let words = words_in(list)
+        assert words.len() > 200000
+        let index: u64 = 0
+        while index < words.len() {
+            assert list.includes(words[index])
+            index += 997
+        }
+        assert list.includes(words[words.len() - 1])
+        assert !list.includes("zzzzzzzzzzzz")
+    }
+}
+
+test "memo caches membership per list" {
+    let lists: Vec<Wordlist> = [listed("bar\nfoo\n"), listed("baz\n")]
+    let memo = Memo.new(2)
+    for _ in 0..2 {
+        assert memo.includes(lists, 0, "bar")
+        assert !memo.includes(lists, 0, "baz")
+        assert memo.includes(lists, 1, "baz")
+    }
+}
+
+test "adding creates the file and keeps it sorted" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-wordlist")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = spellr.path.join(spellr.path.join(dir.path(), "nested"), "wordlist")
+        let list = Wordlist.project(path, "test")
+        for term in ["zzz", "aaa", "MMM"] {
+            assert add_to_project(list, term)? is .Some(_)
+        }
+        assert std.sys.Fs.read_text(path)? == "aaa\nmmm\nzzz\n"
+        assert Wordlist.project(path, "test").includes("mmm")
+        assert add_to_project(listed("x\n"), "y")? is .None
+    }
+}

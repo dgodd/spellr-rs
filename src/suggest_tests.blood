@@ -1,0 +1,70 @@
+namespace spellr.suggest
+
+priv fn jaro_winkler(first: str, second: str) -> f64 {
+    if first == second {
+        return 1.0
+    }
+    let a: Vec<u32> = []
+    code_points(first, mut a)
+    let b: Vec<u32> = []
+    code_points(second, mut b)
+    jaro_winkler_chars(a, b)
+}
+
+priv fn distance(first: str, second: str) -> u64 {
+    let a: Vec<u32> = []
+    code_points(first, mut a)
+    let b: Vec<u32> = []
+    code_points(second, mut b)
+    distance_chars(a, b)
+}
+
+priv fn suggested(lists: Vec<spellr.wordlist.Wordlist>, text: str) -> Vec<str> {
+    suggestions(text, lists, [0], [], 5)
+}
+
+test "jaro winkler known values" {
+    assert std.f64.abs(jaro_winkler("martha", "marhta") - 0.9611) < 0.001
+    assert jaro_winkler("same", "same") == 1.0
+    assert jaro_winkler("abc", "") == 0.0
+}
+
+test "damerau levenshtein counts transpositions" {
+    assert distance("kitten", "sitting") == 3
+    assert distance("ca", "ac") == 1
+    assert distance("same", "same") == 0
+    assert distance("", "abc") == 3
+}
+
+test "suggestions narrow by edit distance and follow the case" {
+    provide { std.sys.Host } {
+        let lists: Vec<spellr.wordlist.Wordlist> = [spellr.wordlist.Wordlist.bundled(spellr.library.Library.Embedded, spellr.library.wordlist("english"))]
+        assert suggested(lists, "unword") == ["unworded", "unworked", "unwormed", "unwork", "unworn"]
+        assert suggested(lists, "UNWORD") == ["UNWORDED", "UNWORKED", "UNWORMED", "UNWORK", "UNWORN"]
+        assert suggested(lists, "Unword") == ["Unworded", "Unworked", "Unwormed", "Unwork", "Unworn"]
+        assert suggested(lists, "UnWord") == ["unworded", "unworked", "unwormed", "unwork", "unworn"]
+        assert suggested(lists, "dolar") == ["dollar", "dola"]
+        assert suggested(lists, "foa") == ["foal", "foam", "fola"]
+        assert suggested(lists, "acn") == ["acne"]
+        assert suggested(lists, "donoore") == ["donor"]
+        assert suggested(lists, "antoeuheapl") == ["antechapel"]
+        assert suggested(lists, "dolares") == ["doles", "dollars", "dolores"]
+        assert suggested(lists, "amet") == ["ament", "armet"]
+        assert suggested(lists, "hellooo") == ["hello"]
+        assert suggested(lists, "thiswordisoutsidethethreshould").is_empty()
+        assert suggested(lists, "thisisanimpossibleword").is_empty()
+    }
+}
+
+test "suggestions relevant to ruby" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("spellr-suggest")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = dir.path().clone()
+        let path = spellr.path.join(root, "foo.rb")
+        std.sys.write_text(path, "constx")?
+        let c = spellr.config.Config.load(root, .None)
+        let indexes = c.wordlists_for("foo.rb", .Some("constx"))
+        assert suggestions("constx", c.wordlists, indexes, [], 5) == ["const"]
+    }
+}

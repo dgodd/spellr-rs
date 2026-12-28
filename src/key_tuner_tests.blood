@@ -1,0 +1,59 @@
+namespace spellr.key_tuner
+
+test "the classifier loads and spots keys" {
+    provide { std.sys.Host } {
+        let nb = NaiveBayes.load(spellr.library.Library.Embedded, 5)
+        assert nb.classes.len() == 8
+        assert nb.classes[0].name == "not_key_lower36"
+        for class in nb.classes {
+            for s in class.stats {
+                assert s.present
+            }
+        }
+        assert features("e2mmap").len() == 37
+        let cache: Map<str, bool> = Map.new()
+        assert nb.key(mut cache, "e2mmap")
+        assert nb.key(mut cache, "bac1fed")
+        assert nb.key(mut cache, "abc123def456")
+        assert !nb.key(mut cache, "caf\u{e9}")
+        assert !nb.key(mut cache, "a7c\u{e9}2xX")
+        assert nb.key(mut cache, "XXXX1345ZZZZ1")
+        assert nb.key(mut cache, "xxxx1345zzzz")
+        assert nb.key(mut cache, "e2mmap")
+    }
+}
+
+test "character sets" {
+    let a: [u8] = "dead-beef"
+    assert character_set(a) == 16
+    let b: [u8] = "abc123xyz"
+    assert character_set(b) == 36
+    let c: [u8] = "ABC123XYZ"
+    assert character_set(c) == 37
+    let d: [u8] = "aB+/c=="
+    assert character_set(d) == 64
+    let e: [u8] = "aB+/c==="
+    assert character_set(e) == 0
+    let f: [u8] = "caf\u{e9}"
+    assert character_set(f) == 0
+}
+
+test "runs and title runs" {
+    let bytes: [u8] = "oneTWO12six\u{e9}xIsNiceA"
+    assert run_lengths(bytes, 0) == [3, 3, 1, 1, 3]
+    assert run_lengths(bytes, 4) == [2]
+    let empty: [u8] = ""
+    assert run_lengths(empty, 4).is_empty()
+    assert title_run_lengths(bytes) == [2, 4]
+    let caps: [u8] = "ABC"
+    assert title_run_lengths(caps).is_empty()
+}
+
+test "gaussian probability edges" {
+    assert gaussian_probability(1.0, 0.0, 1.0, 0.0) == 1.0
+    assert gaussian_probability(0.0, 0.0, 1.0, 0.0) == 0.0
+    let deviation = std.f64.sqrt(0.1)
+    assert std.f64.abs(gaussian_probability(0.9, deviation, 1.0, 0.1) - 1.2000389484301361) < 0.000001
+    assert std.f64.abs(gaussian_probability(0.0, deviation, 1.0, 0.1) - 0.008500366602520345) < 0.000001
+    assert std.f64.abs(gaussian_probability(1000.0, deviation, 1.0, 0.1)) < 0.000001
+}

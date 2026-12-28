@@ -1,0 +1,263 @@
+// The merged configuration and the checks the command line runs on it.
+namespace spellr.config
+
+pub struct Language {
+    pub name: str
+    pub key: str
+    pub addable: bool
+    name_matcher: spellr.pattern.PatternSet
+    shebang_matcher: spellr.pattern.PatternSet
+    match_all: bool
+    /// Indexes into `Config.wordlists`; the project list is last.
+    pub wordlists: Vec<u64>
+}
+
+pub fn Language.project_wordlist(l: Language) -> u64 {
+    l.wordlists[l.wordlists.len() - 1]
+}
+
+/// Whether the language applies to a file at `relative`, whose first line
+/// is `first_line` when it has been read.
+pub fn Language.matches(l: Language, relative: str, first_line: Option<str>) -> bool {
+    if l.match_all {
+        return true
+    }
+    if !l.name_matcher.is_empty() && l.name_matcher.allows(relative, false, .None) {
+        return true
+    }
+    if l.shebang_matcher.is_empty() {
+        return false
+    }
+    l.shebang_matcher.allows(relative, false, first_line)
+}
+
+pub struct Config {
+    pub pwd: str
+    pub suppress_file_rules: bool = false
+    pub dry_run: bool = false
+    pub parallel: bool = true
+    pub word_minimum_length: u64
+    pub key_heuristic_weight: i32
+    pub key_minimum_length: u64
+    pub includes: Vec<str>
+    pub excludes: Vec<str>
+    pub languages: Vec<Language>
+    pub library: spellr.library.Library
+    pub wordlists: Vec<spellr.wordlist.Wordlist>
+}
+
+priv fn int_value(document: spellr.yaml.Yaml, key: str, fallback: i64) -> i32 {
+    let value = if document.get(key) is .Some(v) && v.as_i64() is .Some(i) { i } else { fallback }
+    value.to_i32()
+}
+
+priv fn string_list(value: Option<view spellr.yaml.Yaml>) -> Vec<str> {
+    if value is .Some(v) { v.string_list() } else { [] }
+}
+
+priv fn first_char(name: str) -> str {
+    if name.is_empty() {
+        return name.clone()
+    }
+    let d = std.text.decode_char(name, 0)
+    name[0..d.len].clone()
+}
+
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() {
+        n += 1
+    }
+    n
+}
+
+priv fn parse_lossy(text: Option<str>) -> spellr.yaml.Yaml {
+    if text is .Some(t) { spellr.yaml.parse(t) } else { spellr.yaml.Yaml.Null }
+}
+
+pub fn Config.load(pwd: str, config_file: Option<str>) -> Config needs { std.sys.Env, std.sys.Fs } {
+    let library = spellr.library.Library.from_env()
+    let path = if config_file is .Some(given) { given.clone() } else { spellr.path.join(pwd, ".spellr.yml") }
+    let defaults = parse_lossy(library.read(spellr.library.DEFAULT_CONFIG))
+    let project_text: Option<str> = if (try std.sys.Fs.read(path)) is .Ok(bytes) { .Some(std.text.from_utf8_lossy(bytes)) } else { .None }
+    let project = parse_lossy(project_text)
+    let merged = spellr.yaml.merge(defaults, project)
+
+    let word_minimum_length = std.num.max(int_value(merged, "word_minimum_length", 3), 1).to_u64()
+    let key_heuristic_weight = int_value(merged, "key_heuristic_weight", 5)
+    let key_minimum_length = std.num.max(int_value(merged, "key_minimum_length", 6), 1).to_u64()
+    let includes = string_list(merged.get("includes"))
+    let excludes = string_list(merged.get("excludes"))
+
+    let languages: Vec<Language> = []
+    let wordlists: Vec<spellr.wordlist.Wordlist> = []
+    if merged.get("languages") is .Some(all) && all is .Map(definitions) {
+        for definition in definitions {
+            let name = definition.key.clone()
+            let key = first_char(name)
+            let language_includes: Vec<str> = []
+            let hashbangs: Vec<str> = []
+            let locales: Vec<str> = []
+            let addable = true
+            let arguments = definition.value
+            if arguments is .Map(_) {
+                if arguments.get("key") is .Some(k) && k.as_str() is .Some(explicit) {
+                    key = explicit.to_owned()
+                }
+                language_includes = string_list(arguments.get("includes"))
+                hashbangs = string_list(arguments.get("hashbangs"))
+                if arguments.get("locale") is .Some(locale) {
+                    match locale {
+                        .Seq(items) => {
+                            locales = []
+                            for item in items {
+                                if item is .Str(s) {
+                                    locales.push(s.clone())
+                                }
+                            }
+                        }
+                        .Str(one) => locales = [one.clone()],
+                        _ => {}
+                    }
+                }
+                if arguments.get("addable") is .Some(a) && a.as_bool() is .Some(value) {
+                    addable = value
+                }
+            }
+            let shebang_patterns: Vec<str> = []
+            for hashbang in hashbangs {
+                shebang_patterns.push("#!:$hashbang")
+            }
+            let match_all = language_includes.is_empty() && hashbangs.is_empty()
+            let indexes: Vec<u64> = []
+            let relative = spellr.library.wordlist(name)
+            if library.exists(relative) {
+                indexes.push(wordlists.len())
+                wordlists.push(spellr.wordlist.Wordlist.bundled(library, relative))
+            }
+            for locale in locales {
+                let locale_relative = spellr.library.locale_wordlist(name, locale)
+                if library.exists(locale_relative) {
+                    indexes.push(wordlists.len())
+                    wordlists.push(spellr.wordlist.Wordlist.bundled(library, locale_relative))
+                }
+            }
+            let project_path = spellr.path.join(spellr.path.join(pwd, ".spellr_wordlists"), "$name.txt")
+            indexes.push(wordlists.len())
+            wordlists.push(spellr.wordlist.Wordlist.project(project_path, name))
+            languages.push(Language {
+                name
+                key
+                addable
+                name_matcher: spellr.pattern.PatternSet.from(language_includes)
+                shebang_matcher: spellr.pattern.PatternSet.from(shebang_patterns)
+                match_all
+                wordlists: indexes
+            })
+        }
+    }
+
+    Config {
+        pwd: pwd.clone()
+        word_minimum_length
+        key_heuristic_weight
+        key_minimum_length
+        includes
+        excludes
+        languages
+        library
+        wordlists
+    }
+}
+
+/// The indexes of the languages that apply to a file.
+pub fn Config.languages_for(c: Config, relative: str, first_line: Option<str>) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for i in 0..c.languages.len() {
+        if c.languages[i].matches(relative, first_line) {
+            result.push(i)
+        }
+    }
+    result
+}
+
+/// The wordlists for a file, each once, biggest first so a known word
+/// usually short-circuits.
+pub fn Config.wordlists_for(c: Config, relative: str, first_line: Option<str>) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for language in c.languages_for(relative, first_line) {
+        for index in c.languages[language].wordlists {
+            let seen = for existing in result {
+                if c.wordlists[existing].label == c.wordlists[index].label {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !seen {
+                result.push(index)
+            }
+        }
+    }
+    // A stable sort by descending size, as Rust's `sort_by_key` is.
+    for i in 1..result.len() {
+        let j = i
+        while j > 0 && c.wordlists[result[j - 1]].byte_len() < c.wordlists[result[j]].byte_len() {
+            let held = result[j]
+            result[j] = result[j - 1]
+            result[j - 1] = held
+            j -= 1
+        }
+    }
+    result
+}
+
+/// The configuration's errors. `interactive` is `.Some(stdin_is_tty)` for
+/// `--interactive`, `.None` otherwise.
+pub fn Config.validation_errors(c: Config, interactive: Option<bool>) -> Vec<str> {
+    let errors: Vec<str> = []
+    if interactive is .Some(stdin_is_tty) {
+        if c.parallel {
+            errors.push("CLI error: --interactive is incompatible with --parallel")
+        }
+        if !stdin_is_tty {
+            errors.push("CLI error: --interactive is unavailable in a non-interactive terminal")
+        }
+    }
+
+    // Addable languages grouped by key, in order of each key's first use.
+    let keys: Vec<str> = []
+    let groups: Vec<Vec<str>> = []
+    for language in c.languages {
+        if !language.addable {
+            continue
+        }
+        let found = for i in 0..keys.len() {
+            if keys[i] == language.key {
+                groups[i].push(language.name.clone())
+                break true
+            }
+        } else {
+            false
+        }
+        if !found {
+            keys.push(language.key.clone())
+            groups.push([language.name.clone()])
+        }
+    }
+    for i in 0..keys.len() {
+        if groups[i].len() > 1 {
+            let names = std.text.join(groups[i], " & ")
+            let key = keys[i]
+            errors.push("Config error: $names share the same language key ($key). Please define one to be different with `key:`")
+        }
+    }
+    for language in c.languages {
+        if char_count(language.key) > 1 {
+            let name = language.name
+            let key = language.key
+            errors.push("Config error: $name defines a key that is too long ($key). Please change it to be a single character")
+        }
+    }
+    errors
+}

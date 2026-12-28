@@ -1,0 +1,37 @@
+namespace spellr.term
+
+priv fn code_points(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        let unit: u32 = decoded.c
+        out.push(unit)
+        at += decoded.len
+    }
+    out
+}
+
+test "byte and char scanners agree on ascii" {
+    let cases: Vec<str> = ["", "x", "hello", "Hello", "HTTParty", "DVD", "DVD's", "don't", "DON'T", "abc123", "a1b2c3", "'", "a'b", "A'B", "AbcDef", "HTTPServer", "ABCs", "abcS", "x'y'z"]
+    for case in cases {
+        let bytes: [u8] = case
+        let chars = code_points(case)
+        for start in 0..=chars.len() {
+            assert scan_bytes(bytes, start) == scan_chars(chars.view_of(), start)
+        }
+    }
+}
+
+test "the char scanner handles non-ascii text" {
+    let quote = code_points("don\u{2019}t")
+    assert scan_chars(quote.view_of(), 0) == 5
+    let cafe = code_points("caf\u{e9}")
+    assert scan_chars(cafe.view_of(), 0) == 4
+    let cafe_bytes: [u8] = "caf\u{e9}"
+    assert scan_bytes(cafe_bytes, 0) == 3
+    let title = code_points("\u{c9}cole")
+    assert scan_chars(title.view_of(), 0) == 5
+    let arabic = code_points("\u{645}\u{631}\u{62d}\u{628}\u{627}")
+    assert scan_chars(arabic.view_of(), 0) == 5
+}

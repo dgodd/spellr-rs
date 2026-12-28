@@ -1,0 +1,365 @@
+// The naive-Bayes key heuristic from spellr's key_tuner: is a run of
+// letters and digits a key, or a word? The statistics come from
+// key_tuner/data.yml, parsed once at start-up.
+namespace spellr.key_tuner
+
+priv const VOWELS: str = "aeiouAEIOU"
+priv const CONSONANTS: str = "bcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ"
+priv const BASE64: str = "aeiouAEIOUbcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ0123456789-_+/="
+priv const FEATURE_LETTERS: str = "+-_/AzZqQXx"
+
+/// The features in the order `features` computes them; the probabilities
+/// multiply in this order, as in the Rust and Ruby originals.
+pub const FEATURE_NAMES: [str; 37] = [
+    ":+", ":-", ":_", ":/", ":A", ":z", ":Z", ":q", ":Q", ":X", ":x",
+    ":equal", ":length", ":hex", ":lower36", ":upper36", ":base64",
+    ":mean_title_chunk_size", ":variance_title_chunk_size", ":max_title_chunk_size",
+    ":mean_lower_chunk_size", ":variance_lower_chunk_size",
+    ":mean_upper_chunk_size", ":variance_upper_chunk_size",
+    ":mean_alpha_chunk_size", ":variance_alpha_chunk_size",
+    ":mean_alnum_chunk_size", ":variance_alnum_chunk_size",
+    ":mean_digit_chunk_size", ":variance_digit_chunk_size",
+    ":vowel_consonant_ratio", ":alpha_chunks", ":alnum_chunks", ":digit_chunks", ":title_chunks",
+    ":mean_letter_frequency_difference", ":variance_letter_frequency_difference",
+]
+
+@derive(Copy)
+pub struct Stats {
+    /// False when the class has no statistics for the feature, which makes
+    /// its probability 0.
+    present: bool
+    standard_deviation: f64
+    mean: f64
+    variance: f64
+}
+
+pub struct Class {
+    name: str
+    /// One per entry of FEATURE_NAMES.
+    stats: Vec<Stats>
+    is_key: bool
+}
+
+pub struct NaiveBayes {
+    num_classes: f64
+    classes: Vec<Class>
+    heuristic_weight: f64
+}
+
+/// Rust's `10f64.powi(n)`: repeated multiplication, then the reciprocal
+/// for a negative power.
+priv fn powi10(n: i32) -> f64 {
+    let magnitude: i64 = if n < 0 { 0 - n.to_i64() } else { n.to_i64() }
+    let result: f64 = 1.0
+    let i: i64 = 0
+    while i < magnitude {
+        result = result * 10.0
+        i += 1
+    }
+    if n < 0 { 1.0 / result } else { result }
+}
+
+pub fn NaiveBayes.load(library: spellr.library.Library, heuristic_weight: i32) -> NaiveBayes needs { std.sys.Fs } {
+    let text: str = library.read(spellr.library.CLASSIFIER_DATA) ?? ""
+    NaiveBayes.from_text(text, heuristic_weight)
+}
+
+pub fn NaiveBayes.from_text(text: str, heuristic_weight: i32) -> NaiveBayes {
+    let document = spellr.yaml.parse(text)
+    let num_classes: i64 = 0
+    let names: Vec<str> = []
+    if document.get(":num_classes") is .Some(value) {
+        num_classes = value.as_i64() ?? 0
+    }
+    if document.get(":classes") is .Some(value) {
+        names = value.string_list()
+    }
+    let classes: Vec<Class> = []
+    for name in names {
+        let stats: Vec<Stats> = []
+        let features: Option<view spellr.yaml.Yaml> = .None
+        if document.get(":feature_set") is .Some(all) {
+            features = all.get(name)
+        }
+        for feature in FEATURE_NAMES {
+            let entry = Stats { present: false, standard_deviation: 0.0, mean: 0.0, variance: 0.0 }
+            if features is .Some(table) && table.get(feature) is .Some(values) {
+                entry.present = true
+                entry.standard_deviation = stat(values, ":standard_deviation")
+                entry.mean = stat(values, ":mean")
+                entry.variance = stat(values, ":variance")
+            }
+            stats.push(entry)
+        }
+        classes.push(Class { name: name.clone(), stats: stats, is_key: name.starts_with("key") })
+    }
+    NaiveBayes { num_classes: num_classes.to_f64(), classes: classes, heuristic_weight: powi10(heuristic_weight) }
+}
+
+priv fn stat(values: spellr.yaml.Yaml, key: str) -> f64 {
+    if values.get(key) is .Some(v) {
+        return v.as_f64() ?? 0.0
+    }
+    0.0
+}
+
+/// Whether `text` looks like a key; `cache` remembers the answers.
+pub fn NaiveBayes.key(nb: NaiveBayes, mut cache: Map<str, bool>, text: view str) -> bool {
+    if cache.get_view(text) is .Some(answer) {
+        return answer.to_owned()
+    }
+    let answer = nb.classify(features(text))
+    cache.insert(text.to_owned(), answer)
+    answer
+}
+
+/// Whether the most probable class is a key class.
+pub fn NaiveBayes.classify(nb: NaiveBayes, features: Vec<f64>) -> bool {
+    let best_is_key = false
+    let best_value = std.f64.NEG_INFINITY
+    for class in nb.classes {
+        let value: f64 = 1.0
+        let i: u64 = 0
+        while i < features.len() {
+            let s = class.stats[i]
+            let p = if s.present { gaussian_probability(features[i], s.standard_deviation, s.mean, s.variance) } else { 0.0 }
+            value = value * p
+            i += 1
+        }
+        if class.name.starts_with("key_") {
+            value = value * nb.heuristic_weight
+        }
+        value = value * (1.0 / nb.num_classes)
+        if value > best_value {
+            best_value = value
+            best_is_key = class.is_key
+        }
+    }
+    best_is_key
+}
+
+pub fn gaussian_probability(value: f64, standard_deviation: f64, mean: f64, variance: f64) -> f64 {
+    if standard_deviation == 0.0 {
+        return if mean == value { 1.0 } else { 0.0 }
+    }
+    let difference = value - mean
+    let exponent = 0.0 - (difference * difference) / (2.0 * variance)
+    (1.0 / std.f64.sqrt(2.0 * std.f64.PI * variance)) * std.f64.exp(exponent)
+}
+
+/// The character set a candidate is drawn from: 0 none, 16 hex, 36 lower
+/// alphanumeric, 37 upper alphanumeric (36 letters too), 64 base64.
+pub fn character_set(text: [u8]) -> u64 {
+    if text.len() == 0 {
+        return 0
+    }
+    let hex = true
+    let lower36 = true
+    let upper36 = true
+    for byte in text {
+        let digit = byte >= '0' && byte <= '9'
+        if !(digit || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F') || byte == '-') {
+            hex = false
+        }
+        if !(digit || (byte >= 'a' && byte <= 'z')) {
+            lower36 = false
+        }
+        if !(digit || (byte >= 'A' && byte <= 'Z')) {
+            upper36 = false
+        }
+    }
+    if hex {
+        return 16
+    }
+    if lower36 {
+        return 36
+    }
+    if upper36 {
+        return 37
+    }
+    let trimmed = text.len()
+    while trimmed > 0 && text[trimmed - 1] == '=' {
+        trimmed -= 1
+    }
+    if text.len() - trimmed > 2 || trimmed == 0 {
+        return 0
+    }
+    let i: u64 = 0
+    while i < trimmed {
+        let byte = text[i]
+        if !(std.text.is_ascii_alnum(byte) || byte == '-' || byte == '_' || byte == '+' || byte == '/') {
+            return 0
+        }
+        i += 1
+    }
+    64
+}
+
+priv fn set_size(set: u64) -> u64 {
+    if set == 37 { 36 } else { set }
+}
+
+priv fn mean_len(lengths: Vec<u64>) -> f64 {
+    if lengths.is_empty() {
+        return 0.0
+    }
+    let total: u64 = 0
+    for length in lengths {
+        total += length
+    }
+    total.to_f64() / lengths.len().to_f64()
+}
+
+priv fn variance_len(lengths: Vec<u64>) -> f64 {
+    if lengths.is_empty() {
+        return 0.0
+    }
+    let average = mean_len(lengths)
+    let total: f64 = 0.0
+    for length in lengths {
+        let difference = average - length.to_f64()
+        total = total + difference * difference
+    }
+    total / lengths.len().to_f64()
+}
+
+priv fn maximum_len(lengths: Vec<u64>) -> f64 {
+    let best: u64 = 0
+    for length in lengths {
+        if length > best {
+            best = length
+        }
+    }
+    best.to_f64()
+}
+
+/// The lengths of the maximal runs of bytes of one class: 0 lower, 1 upper,
+/// 2 alpha, 3 alnum, 4 digit.
+pub fn run_lengths(bytes: [u8], kind: u8) -> Vec<u64> {
+    let result: Vec<u64> = []
+    let run: u64 = 0
+    for byte in bytes {
+        let inside = if kind == 0 {
+            std.text.is_ascii_lower(byte)
+        } else if kind == 1 {
+            std.text.is_ascii_upper(byte)
+        } else if kind == 2 {
+            std.text.is_ascii_alpha(byte)
+        } else if kind == 3 {
+            std.text.is_ascii_alnum(byte)
+        } else {
+            std.text.is_ascii_digit(byte)
+        }
+        if inside {
+            run += 1
+        } else if run > 0 {
+            result.push(run)
+            run = 0
+        }
+    }
+    if run > 0 {
+        result.push(run)
+    }
+    result
+}
+
+pub fn title_run_lengths(bytes: [u8]) -> Vec<u64> {
+    let result: Vec<u64> = []
+    let index: u64 = 0
+    while index < bytes.len() {
+        if std.text.is_ascii_upper(bytes[index]) && index + 1 < bytes.len() && std.text.is_ascii_lower(bytes[index + 1]) {
+            let start = index
+            index += 1
+            while index < bytes.len() && std.text.is_ascii_lower(bytes[index]) {
+                index += 1
+            }
+            result.push(index - start)
+        } else {
+            index += 1
+        }
+    }
+    result
+}
+
+pub fn vowel_consonant_ratio(counts: Vec<u64>) -> f64 {
+    let vowels: u64 = 0
+    let consonants: u64 = 0
+    let v: [u8] = VOWELS
+    for byte in v {
+        vowels += counts[byte.to_u64()]
+    }
+    let c: [u8] = CONSONANTS
+    for byte in c {
+        consonants += counts[byte.to_u64()]
+    }
+    (vowels / std.num.max(consonants, 1)).to_f64()
+}
+
+/// The 37 feature values of a candidate, in FEATURE_NAMES order.
+pub fn features(text: str) -> Vec<f64> {
+    let bytes: [u8] = text
+    let counts: Vec<u64> = std.Vec.filled(128, 0)
+    for byte in bytes {
+        if byte < 128 {
+            counts[byte.to_u64()] += 1
+        }
+    }
+    let length = std.text.char_count(text)
+    let set = character_set(bytes)
+    let ideal = if set == 0 { std.f64.INFINITY } else { (1.0 / set_size(set).to_f64()) * length.to_f64() }
+    let differences: Vec<f64> = std.Vec.filled(128, 0.0)
+    let b64: [u8] = BASE64
+    for byte in b64 {
+        let frequency = if length == 0 { 0.0 } else { counts[byte.to_u64()].to_f64() / length.to_f64() }
+        differences[byte.to_u64()] = std.f64.abs(frequency - ideal)
+    }
+
+    let result: Vec<f64> = []
+    let letters: [u8] = FEATURE_LETTERS
+    for letter in letters {
+        result.push(differences[letter.to_u64()])
+    }
+    let equal: u64 = 61
+    result.push(counts[equal].to_f64())
+    result.push(length.to_f64())
+    result.push(if set == 16 { 1.0 } else { 0.0 })
+    result.push(if set == 36 { 1.0 } else { 0.0 })
+    result.push(if set == 37 { 1.0 } else { 0.0 })
+    result.push(if set == 64 { 1.0 } else { 0.0 })
+
+    let title = title_run_lengths(bytes)
+    let lower = run_lengths(bytes, 0)
+    let upper = run_lengths(bytes, 1)
+    let alpha = run_lengths(bytes, 2)
+    let alnum = run_lengths(bytes, 3)
+    let digit = run_lengths(bytes, 4)
+    result.push(mean_len(title))
+    result.push(variance_len(title))
+    result.push(maximum_len(title))
+    result.push(mean_len(lower))
+    result.push(variance_len(lower))
+    result.push(mean_len(upper))
+    result.push(variance_len(upper))
+    result.push(mean_len(alpha))
+    result.push(variance_len(alpha))
+    result.push(mean_len(alnum))
+    result.push(variance_len(alnum))
+    result.push(mean_len(digit))
+    result.push(variance_len(digit))
+    result.push(vowel_consonant_ratio(counts))
+    result.push(alpha.len().to_f64())
+    result.push(alnum.len().to_f64())
+    result.push(digit.len().to_f64())
+    result.push(title.len().to_f64())
+
+    let sum: f64 = 0.0
+    let maximum = std.f64.NEG_INFINITY
+    for byte in b64 {
+        let d = differences[byte.to_u64()]
+        sum = sum + d
+        maximum = std.f64.max(maximum, d)
+    }
+    result.push(sum / b64.len().to_f64())
+    result.push(std.f64.max(maximum, 0.0))
+    result
+}

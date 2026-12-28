@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Benchmark spellr-rs against the Ruby original.
+"""Benchmark the Blood build of spellr against the Ruby original.
 
 Corpora are directories to check. Pass them as label=path; the Ruby
-repository next to this crate is the default corpus.
+repository next to this one is the default corpus. Build first with
+`blood build -o target/spellr`; `--other label=path` adds another binary,
+such as a Rust release, to compare.
 
     python3 bench/bench.py --corpus ruby=../spellr --synth
 """
@@ -70,7 +72,14 @@ def main():
         metavar="LABEL=PATH",
         help="a directory to check (repeatable)",
     )
-    parser.add_argument("--rust", default=str(root / "target" / "release" / "spellr"))
+    parser.add_argument("--spellr", default=str(root / "target" / "spellr"))
+    parser.add_argument(
+        "--other",
+        action="append",
+        default=[],
+        metavar="LABEL=PATH",
+        help="another spellr binary to measure (repeatable)",
+    )
     parser.add_argument(
         "--ruby",
         default=str(root.parent / "spellr" / "exe" / "spellr"),
@@ -95,23 +104,24 @@ def main():
         corpora.append(("synth300", str(synthetic_corpus(300))))
         corpora.append(("synth1200", str(synthetic_corpus(1200))))
 
-    implementations = [
-        ("rust", [args.rust]),
-        ("ruby", ["ruby", args.ruby]),
-    ]
+    implementations = [("blood", [args.spellr])]
+    for entry in args.other:
+        label, _, path = entry.partition("=")
+        implementations.append((label, [path]))
+    implementations.append(("ruby", ["ruby", args.ruby]))
     modes = [("serial", ["--no-parallel"]), ("parallel", ["--parallel"])]
 
-    print(f"{'corpus':<12} {'mode':<9} {'impl':<6} {'min ms':>8} {'median ms':>10}")
+    print(f"{'corpus':<12} {'mode':<9} {'impl':<12} {'min ms':>8} {'median ms':>10}")
     for label, path in corpora:
         for mode, mode_args in modes:
             for name, base in implementations:
                 if name != "ruby" and not Path(base[0]).is_file():
-                    print(f"{label:<12} {mode:<9} {name:<6} {'missing':>8}")
+                    print(f"{label:<12} {mode:<9} {name:<12} {'missing':>8}")
                     continue
                 command = base + ["--quiet"] + mode_args
                 minimum, median = measure(command, path, args.runs)
                 print(
-                    f"{label:<12} {mode:<9} {name:<6} {minimum:>8.1f} {median:>10.1f}"
+                    f"{label:<12} {mode:<9} {name:<12} {minimum:>8.1f} {median:>10.1f}"
                 )
 
 

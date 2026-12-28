@@ -1,0 +1,537 @@
+// A small YAML reader for the shapes spellr's config and classifier data use:
+// indentation-based maps and sequences, flow `{}`/`[]`, quoted and plain
+// scalars, and comments.
+namespace spellr.yaml
+
+pub enum Yaml {
+    Null
+    Bool(bool)
+    Int(i64)
+    Float(f64)
+    Str(str)
+    Seq(Vec<Yaml>)
+    Map(Vec<Entry>)
+}
+
+pub struct Entry {
+    pub key: str
+    pub value: Yaml
+}
+
+pub fn Yaml.get(y: Yaml, key: str) -> Option<view Yaml> from { y } {
+    if y is .Map(entries) {
+        for entry in entries {
+            if entry.key == key {
+                return .Some(entry.value)
+            }
+        }
+    }
+    .None
+}
+
+pub fn Yaml.as_str(y: Yaml) -> Option<view str> from { y } {
+    if y is .Str(s) { .Some(s) } else { .None }
+}
+
+pub fn Yaml.as_i64(y: Yaml) -> Option<i64> {
+    if y is .Int(i) { .Some(i) } else { .None }
+}
+
+pub fn Yaml.as_f64(y: Yaml) -> Option<f64> {
+    match y {
+        .Int(i) => .Some(i.to_f64()),
+        .Float(f) => .Some(f),
+        _ => .None,
+    }
+}
+
+pub fn Yaml.as_bool(y: Yaml) -> Option<bool> {
+    if y is .Bool(b) { .Some(b) } else { .None }
+}
+
+pub fn Yaml.string_list(y: Yaml) -> Vec<str> {
+    let result: Vec<str> = []
+    match y {
+        .Seq(items) => {
+            for item in items {
+                if item is .Str(s) {
+                    result.push(s.clone())
+                }
+            }
+        }
+        .Str(s) => result.push(s.clone()),
+        _ => {}
+    }
+    result
+}
+
+pub fn parse(text: str) -> Yaml {
+    let lines = preprocess(text)
+    if lines.is_empty() {
+        return .Null
+    }
+    let index: u64 = 0
+    let indent = lines[0].indent
+    parse_block(lines, mut index, indent)
+}
+
+priv struct Line {
+    indent: u64
+    text: str
+}
+
+priv fn preprocess(text: str) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let start = at
+        let end = std.bytes.next_line(text, mut at)
+        let raw: view str = text[start..end]
+        let without_comment: view str = strip_comment(raw)
+        let trimmed: view str = spellr.text.trim_end(without_comment)
+        let body: view str = spellr.text.trim(trimmed)
+        if body.is_empty() || body == "---" || body == "..." {
+            continue
+        }
+        let indent = spellr.text.trim_start_at(trimmed)
+        let owned: str = trimmed[indent..].clone()
+        lines.push(Line { indent, text: owned })
+    }
+    lines
+}
+
+priv fn strip_comment(line: str) -> view str from { line } {
+    let quote: u8 = 0
+    let escaped = false
+    let index: u64 = 0
+    while index < line.len() {
+        let byte = line.byte(index)
+        if quote != 0 {
+            if quote == '"' && byte == '\\' && !escaped {
+                escaped = true
+                index += 1
+                continue
+            }
+            if byte == quote && !escaped {
+                quote = 0
+            }
+            escaped = false
+        } else if byte == '\'' || byte == '"' {
+            quote = byte
+        } else if byte == '#' && (index == 0 || line.byte(index - 1) == ' ' || line.byte(index - 1) == '\t') {
+            return line[0..index]
+        }
+        index += 1
+    }
+    line[0..line.len()]
+}
+
+priv fn is_seq_item(text: str) -> bool {
+    text == "-" || text.starts_with("- ")
+}
+
+priv fn parse_block(lines: Vec<Line>, mut index: u64, indent: u64) -> Yaml {
+    if index >= lines.len() {
+        return .Null
+    }
+    if lines[index].indent == indent && is_seq_item(lines[index].text) {
+        return parse_seq(lines, mut index, indent)
+    }
+    parse_map(lines, mut index, indent)
+}
+
+priv fn child_block(lines: Vec<Line>, mut index: u64, indent: u64) -> Yaml {
+    if index < lines.len() && lines[index].indent > indent {
+        let child_indent = lines[index].indent
+        parse_block(lines, mut index, child_indent)
+    } else {
+        .Null
+    }
+}
+
+priv fn parse_seq(lines: Vec<Line>, mut index: u64, indent: u64) -> Yaml {
+    let items: Vec<Yaml> = []
+    while index < lines.len() && lines[index].indent == indent && is_seq_item(lines[index].text) {
+        let line_text: view str = lines[index].text
+        let content: str = spellr.text.trim(line_text[1..]).to_owned()
+        index += 1
+        if content.is_empty() {
+            items.push(child_block(lines, mut index, indent))
+        } else if split_map_entry(content) is .Some(pair) {
+            let entries: Vec<Entry> = []
+            let value = if pair.value.is_empty() {
+                child_block(lines, mut index, indent)
+            } else {
+                parse_scalar(pair.value)
+            }
+            entries.push(Entry { key: pair.key.clone(), value })
+            if index < lines.len() && lines[index].indent > indent {
+                let child_indent = lines[index].indent
+                let rest = parse_block(lines, mut index, child_indent)
+                if move rest is .Map(more) {
+                    for entry in move more {
+                        entries.push(entry)
+                    }
+                }
+            }
+            items.push(.Map(entries))
+        } else {
+            items.push(parse_scalar(content))
+        }
+    }
+    .Seq(items)
+}
+
+priv fn parse_map(lines: Vec<Line>, mut index: u64, indent: u64) -> Yaml {
+    let entries: Vec<Entry> = []
+    while index < lines.len() && lines[index].indent == indent {
+        let text: str = lines[index].text.clone()
+        if is_seq_item(text) {
+            break
+        }
+        let .Some(pair) = split_map_entry(text) else {
+            index += 1
+            continue
+        }
+        index += 1
+        let value = if pair.value.is_empty() {
+            if index < lines.len() && lines[index].indent > indent {
+                let child_indent = lines[index].indent
+                parse_block(lines, mut index, child_indent)
+            } else if index < lines.len() && lines[index].indent == indent && is_seq_item(lines[index].text) {
+                // YAML allows a sequence at the same indentation as its key.
+                parse_seq(lines, mut index, indent)
+            } else {
+                Yaml.Null
+            }
+        } else {
+            parse_scalar(pair.value)
+        }
+        set_entry(mut entries, pair.key, move value)
+    }
+    .Map(entries)
+}
+
+priv fn set_entry(mut entries: Vec<Entry>, key: str, move value: Yaml) {
+    for entry in mut entries {
+        if entry.key == key {
+            entry.value = value
+            return
+        }
+    }
+    entries.push(Entry { key: key.clone(), value })
+}
+
+priv struct Pair {
+    key: str
+    value: str
+}
+
+priv fn split_map_entry(text: str) -> Option<Pair> {
+    let quote: u8 = 0
+    let index: u64 = 0
+    while index < text.len() {
+        let byte = text.byte(index)
+        if quote != 0 {
+            if byte == quote {
+                quote = 0
+            }
+        } else if byte == '\'' || byte == '"' {
+            quote = byte
+        } else if byte == ':' {
+            let at_end = index + 1 >= text.len()
+            if at_end || text.byte(index + 1) == ' ' || text.byte(index + 1) == '\t' {
+                let key: str = spellr.text.trim(text[0..index]).to_owned()
+                let value: str = spellr.text.trim(text[index + 1..]).to_owned()
+                if key.is_empty() {
+                    return .None
+                }
+                let unquoted = unquote(move key)
+                return .Some(Pair { key: unquoted, value })
+            }
+        }
+        index += 1
+    }
+    .None
+}
+
+/// Rust's `str::parse::<i64>`: an optional sign, then ASCII digits.
+priv fn parse_int(text: str) -> Option<i64> {
+    if text.is_empty() {
+        return .None
+    }
+    let negative = text.byte(0) == '-'
+    let start: u64 = if text.byte(0) == '-' || text.byte(0) == '+' { 1 } else { 0 }
+    if start == text.len() {
+        return .None
+    }
+    let value: i64 = 0
+    for i in start..text.len() {
+        let b = text.byte(i)
+        if b < '0' || b > '9' {
+            return .None
+        }
+        let digit = (b - '0').to_i64()
+        let scaled = value.checked_mul(10) ?? return .None
+        value = if negative {
+            scaled.checked_sub(digit) ?? return .None
+        } else {
+            scaled.checked_add(digit) ?? return .None
+        }
+    }
+    .Some(value)
+}
+
+/// Rust's `str::parse::<f64>` for the decimal forms the data uses.
+priv fn parse_float(text: str) -> Option<f64> {
+    let digits: u64 = 0
+    let i: u64 = 0
+    if i < text.len() && (text.byte(i) == '-' || text.byte(i) == '+') {
+        i += 1
+    }
+    while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' {
+        i += 1
+        digits += 1
+    }
+    if i < text.len() && text.byte(i) == '.' {
+        i += 1
+        while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 {
+        return .None
+    }
+    if i < text.len() && (text.byte(i) == 'e' || text.byte(i) == 'E') {
+        i += 1
+        if i < text.len() && (text.byte(i) == '-' || text.byte(i) == '+') {
+            i += 1
+        }
+        let exponent_digits: u64 = 0
+        while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' {
+            i += 1
+            exponent_digits += 1
+        }
+        if exponent_digits == 0 {
+            return .None
+        }
+    }
+    if i != text.len() {
+        return .None
+    }
+    .Some(std.num.parse_f64(text) ?? return .None)
+}
+
+pub fn parse_scalar(text_in: str) -> Yaml {
+    let text: view str = spellr.text.trim(text_in)
+    if text.is_empty() {
+        return .Null
+    }
+    if text == "{}" {
+        return .Map([])
+    }
+    if text == "[]" {
+        return .Seq([])
+    }
+    if text.starts_with("{") && text.ends_with("}") {
+        return parse_flow_map(text[1..text.len() - 1])
+    }
+    if text.starts_with("[") && text.ends_with("]") {
+        return parse_flow_seq(text[1..text.len() - 1])
+    }
+    if text.len() >= 2 && ((text.starts_with("'") && text.ends_with("'")) || (text.starts_with("\"") && text.ends_with("\""))) {
+        return .Str(unquote(text.to_owned()))
+    }
+    if text == "true" || text == "True" || text == "TRUE" {
+        return .Bool(true)
+    }
+    if text == "false" || text == "False" || text == "FALSE" {
+        return .Bool(false)
+    }
+    if text == "null" || text == "Null" || text == "NULL" || text == "~" {
+        return .Null
+    }
+    if parse_int(text) is .Some(value) {
+        return .Int(value)
+    }
+    if text.contains(".") || text.contains("e") || text.contains("E") {
+        if parse_float(text) is .Some(value) {
+            return .Float(value)
+        }
+    }
+    .Str(text.to_owned())
+}
+
+priv fn parse_flow_map(body: str) -> Yaml {
+    let entries: Vec<Entry> = []
+    for range in split_flow(body) {
+        let part: view str = spellr.text.trim(body[range.0..range.1])
+        if part.is_empty() {
+            continue
+        }
+        if split_map_entry(part) is .Some(pair) {
+            entries.push(Entry { key: pair.key.clone(), value: parse_scalar(pair.value) })
+        }
+    }
+    .Map(entries)
+}
+
+priv fn parse_flow_seq(body: str) -> Yaml {
+    let items: Vec<Yaml> = []
+    for range in split_flow(body) {
+        let part: str = body[range.0..range.1].clone()
+        items.push(parse_scalar(part))
+    }
+    .Seq(items)
+}
+
+priv fn split_flow(body: str) -> Vec<(u64, u64)> {
+    let parts: Vec<(u64, u64)> = []
+    let quote: u8 = 0
+    let start: u64 = 0
+    let index: u64 = 0
+    while index < body.len() {
+        let byte = body.byte(index)
+        if quote != 0 {
+            if byte == quote {
+                quote = 0
+            }
+        } else if byte == '\'' || byte == '"' {
+            quote = byte
+        } else if byte == ',' {
+            parts.push((start, index))
+            start = index + 1
+        }
+        index += 1
+    }
+    if start < body.len() {
+        parts.push((start, body.len()))
+    }
+    parts
+}
+
+priv fn unquote(move text: str) -> str {
+    if text.len() >= 2 {
+        let first = text.byte(0)
+        let last = text.byte(text.len() - 1)
+        if first == last && (first == '\'' || first == '"') {
+            let inner: str = text[1..text.len() - 1].clone()
+            if first == '\'' {
+                return inner.replace("''", "'")
+            }
+            return unescape_double(inner)
+        }
+    }
+    text
+}
+
+priv fn unescape_double(text: str) -> str {
+    let result = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '\\' {
+            if i + 1 >= text.len() {
+                result.push_byte('\\')
+                i += 1
+                continue
+            }
+            let next = text.byte(i + 1)
+            if next == 'n' {
+                result.push_byte('\n')
+            } else if next == 't' {
+                result.push_byte('\t')
+            } else if next == 'r' {
+                result.push_byte('\r')
+            } else {
+                // `\"`, `\\` and any other escaped character stand for
+                // themselves; copy the whole UTF-8 sequence.
+                let width = std.text.decode_char(text, i + 1).len
+                result.push_bytes(text[i + 1..i + 1 + width])
+                i += 1 + width
+                continue
+            }
+            i += 2
+        } else {
+            result.push_byte(c)
+            i += 1
+        }
+    }
+    std.bytes.Bytes.into_str(move result) ?? ""
+}
+
+priv fn yaml_eq(a: Yaml, b: Yaml) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true,
+        (.Bool(x), .Bool(y)) => x == y,
+        (.Int(x), .Int(y)) => x == y,
+        (.Float(x), .Float(y)) => x == y,
+        (.Str(x), .Str(y)) => x == y,
+        (.Seq(xs), .Seq(ys)) => {
+            if xs.len() != ys.len() {
+                return false
+            }
+            for i in 0..xs.len() {
+                if !yaml_eq(xs[i], ys[i]) {
+                    return false
+                }
+            }
+            true
+        }
+        (.Map(xs), .Map(ys)) => {
+            if xs.len() != ys.len() {
+                return false
+            }
+            for i in 0..xs.len() {
+                if xs[i].key != ys[i].key || !yaml_eq(xs[i].value, ys[i].value) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The config merge: project wins, hashes merge key by key, arrays union.
+pub fn merge(default: Yaml, project: Yaml) -> Yaml {
+    match (default, project) {
+        (.Null, _) => project.clone(),
+        (_, .Null) => default.clone(),
+        (.Map(default_entries), .Map(project_entries)) => {
+            let result: Vec<Entry> = default_entries.clone()
+            for entry in project_entries {
+                let found = for existing in mut result {
+                    if existing.key == entry.key {
+                        existing.value = merge(existing.value, entry.value)
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !found {
+                    result.push(entry.clone())
+                }
+            }
+            .Map(result)
+        }
+        (.Seq(default_items), .Seq(project_items)) => {
+            let result: Vec<Yaml> = default_items.clone()
+            for item in project_items {
+                let present = for existing in result {
+                    if yaml_eq(existing, item) {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !present {
+                    result.push(item.clone())
+                }
+            }
+            .Seq(result)
+        }
+        _ => project.clone(),
+    }
+}

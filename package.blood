@@ -1,0 +1,12 @@
+Package {
+    name: "spellr"
+    version: "0.21.0"
+    entry: "spellr.main"
+    toolchain: "0.0.24"
+    // `main` provides std's own `FsSys`, for `std.sys.cwd`, which needs the
+    // FFI capability. Its libc symbols differ by platform (macOS uses
+    // `getcwd`, `lstat`, `__getdirentries64`, ...; Linux `getdents64`,
+    // `statx`, ...), hence the wildcard. No C code or library outside std
+    // is used.
+    ffi: .Some { value: Ffi { symbols: ["*"] } }
+}

@@ -1,0 +1,32 @@
+namespace spellr.url
+
+test "the segment cache agrees with scanning" {
+    let long: str = "x"
+    for _ in 0..(URL_LOOKAHEAD + 10) {
+        long.push("a")
+    }
+    long.push("/y z")
+    let lines: Vec<str> = ["see https://example.com/path?q=1#top and me@example.com, or mailto:me", "a/b c@d\tend/ \r\n//x", "no marks in this line at all", "trailing/", "", long]
+    for line in lines {
+        let bytes: [u8] = line
+        let forward = UrlFinder.new()
+        for offset in 0..=bytes.len() {
+            assert forward.possible(bytes, offset) == (offset < bytes.len() && possible(bytes, offset))
+        }
+        let backward = UrlFinder.new()
+        let offset = bytes.len() + 1
+        while offset > 0 {
+            offset -= 1
+            assert backward.possible(bytes, offset) == (offset < bytes.len() && possible(bytes, offset))
+        }
+    }
+}
+
+test "urls end where Rust's matcher ends them" {
+    let text: [u8] = "https://example.com/path?q=1#top rest"
+    assert end_at(text, 0) == Option<u64>.Some(32)
+    let mail: [u8] = "me@example.com, x"
+    assert end_at(mail, 0) == Option<u64>.Some(14)
+    let host: [u8] = "whatever.com(this)"
+    assert end_at(host, 0) == Option<u64>.None
+}
