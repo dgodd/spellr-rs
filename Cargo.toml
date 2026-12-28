@@ -1,6 +1,6 @@
 [package]
 name = "spellr"
-version = "0.20.5"
+version = "0.20.6"
 edition = "2024"
 description = "A source-code spell checker, ported from robotdana/spellr"
 

@@ -1,4 +1,4 @@
-# Unreleased
+# v0.20.6
 
 - Move to the 2024 edition: collapse nested `if let`s into let chains,
   reformat with the 2024 style, and mark a test helper's returned closure
