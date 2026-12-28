@@ -5,6 +5,7 @@
 use crate::fx_hash::FxHashMap;
 use crate::paths::Library;
 use crate::yaml::{self, Yaml};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -23,54 +24,33 @@ pub struct FeatureStats {
     pub variance: f64,
 }
 
+/// The training data as tables: each class, in order, with its features.
+pub struct Classifier {
+    num_classes: i64,
+    classes: &'static [(&'static str, &'static [(&'static str, FeatureStats)])],
+}
+
+// `CLASSIFIER`: `data/spellr/key_tuner/data.yml`, compiled by build.rs.
+include!(concat!(env!("OUT_DIR"), "/classifier.rs"));
+
+type Statistics = HashMap<Cow<'static, str>, FeatureStats>;
+
 pub struct NaiveBayes {
-    feature_set: HashMap<String, HashMap<String, FeatureStats>>,
+    feature_set: HashMap<Cow<'static, str>, Statistics>,
     num_classes: f64,
-    classes: Vec<String>,
+    classes: Vec<Cow<'static, str>>,
     heuristic_weight: f64,
     cache: Mutex<FxHashMap<String, bool>>,
 }
 
 impl NaiveBayes {
+    /// The embedded data comes from the tables build.rs compiled; a disk
+    /// tree's `data.yml` is parsed at run time.
     pub fn load(library: &Library, heuristic_weight: i32) -> NaiveBayes {
-        let text = library
-            .read(&library.classifier_data())
-            .map(|bytes| String::from_utf8_lossy(bytes.as_ref()).into_owned())
-            .unwrap_or_default();
-        let document = yaml::parse(&text);
-        let num_classes = document
-            .get(":num_classes")
-            .and_then(Yaml::as_i64)
-            .unwrap_or(0) as f64;
-        let classes = document
-            .get(":classes")
-            .map(Yaml::string_list)
-            .unwrap_or_default();
-
-        let mut feature_set = HashMap::new();
-        if let Some(all) = document.get(":feature_set") {
-            for class_name in &classes {
-                let mut statistics = HashMap::new();
-                if let Some(Yaml::Map(features)) = all.get(class_name) {
-                    for (feature, values) in features {
-                        let stats = FeatureStats {
-                            standard_deviation: values
-                                .get(":standard_deviation")
-                                .and_then(Yaml::as_f64)
-                                .unwrap_or(0.0),
-                            mean: values.get(":mean").and_then(Yaml::as_f64).unwrap_or(0.0),
-                            variance: values
-                                .get(":variance")
-                                .and_then(Yaml::as_f64)
-                                .unwrap_or(0.0),
-                        };
-                        statistics.insert(feature.clone(), stats);
-                    }
-                }
-                feature_set.insert(class_name.clone(), statistics);
-            }
-        }
-
+        let (num_classes, classes, feature_set) = match library {
+            Library::Embedded => from_tables(&CLASSIFIER),
+            Library::Disk(_) => from_yaml(library),
+        };
         NaiveBayes {
             feature_set,
             num_classes,
@@ -134,6 +114,69 @@ impl NaiveBayes {
         }
         best
     }
+}
+
+type Parts = (
+    f64,
+    Vec<Cow<'static, str>>,
+    HashMap<Cow<'static, str>, Statistics>,
+);
+
+fn from_tables(classifier: &'static Classifier) -> Parts {
+    let classes = classifier
+        .classes
+        .iter()
+        .map(|(name, _)| Cow::Borrowed(*name))
+        .collect();
+    let feature_set = classifier
+        .classes
+        .iter()
+        .map(|(name, features)| {
+            let statistics = features
+                .iter()
+                .map(|(feature, stats)| (Cow::Borrowed(*feature), stats.clone()))
+                .collect();
+            (Cow::Borrowed(*name), statistics)
+        })
+        .collect();
+    (classifier.num_classes as f64, classes, feature_set)
+}
+
+fn from_yaml(library: &Library) -> Parts {
+    let text = library
+        .read(&library.classifier_data())
+        .map(|bytes| String::from_utf8_lossy(bytes.as_ref()).into_owned())
+        .unwrap_or_default();
+    let document = yaml::parse(&text);
+    let num_classes = document
+        .get(":num_classes")
+        .and_then(Yaml::as_i64)
+        .unwrap_or(0) as f64;
+    let classes: Vec<String> = document
+        .get(":classes")
+        .map(Yaml::string_list)
+        .unwrap_or_default();
+
+    let mut feature_set = HashMap::new();
+    if let Some(all) = document.get(":feature_set") {
+        for class_name in &classes {
+            let mut statistics = HashMap::new();
+            if let Some(Yaml::Map(features)) = all.get(class_name) {
+                for (feature, values) in features {
+                    let stat = |key: &str| values.get(key).and_then(Yaml::as_f64).unwrap_or(0.0);
+                    let stats = FeatureStats {
+                        standard_deviation: stat(":standard_deviation"),
+                        mean: stat(":mean"),
+                        variance: stat(":variance"),
+                    };
+                    statistics.insert(Cow::Owned(feature.clone()), stats);
+                }
+            }
+            feature_set.insert(Cow::Owned(class_name.clone()), statistics);
+        }
+    }
+    let classes = classes.into_iter().map(Cow::Owned).collect();
+    (num_classes, classes, feature_set)
 }
 
 fn gaussian_probability(value: f64, standard_deviation: f64, mean: f64, variance: f64) -> f64 {
@@ -410,6 +453,29 @@ mod tests {
         assert!(bayes.key("e2mmap"));
         assert!(bayes.key("bac1fed"));
         assert!(bayes.key("abc123def456"));
+    }
+
+    #[test]
+    fn the_compiled_tables_match_the_yaml() {
+        let library =
+            Library::Disk(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"));
+        let (yaml_classes_count, yaml_classes, yaml_features) = from_yaml(&library);
+        let (num_classes, classes, features) = from_tables(&CLASSIFIER);
+        assert_eq!(num_classes, yaml_classes_count);
+        assert_eq!(classes, yaml_classes);
+        assert_eq!(features.len(), yaml_features.len());
+        for (class, statistics) in &yaml_features {
+            let compiled = &features[class];
+            assert_eq!(compiled.len(), statistics.len(), "{class}");
+            for (feature, stats) in statistics {
+                let other = &compiled[feature];
+                assert_eq!(
+                    (other.standard_deviation, other.mean, other.variance),
+                    (stats.standard_deviation, stats.mean, stats.variance),
+                    "{class} {feature}"
+                );
+            }
+        }
     }
 
     #[test]

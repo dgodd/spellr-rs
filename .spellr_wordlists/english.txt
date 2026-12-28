@@ -33,6 +33,7 @@ cli
 clippy
 cmp
 codegen
+concat
 config
 configs
 const
@@ -114,6 +115,7 @@ png
 powi
 precompile
 prg
+println
 pwd
 qux
 qwzxqwzx
@@ -161,6 +163,7 @@ usr
 utf
 vec
 wordlist
+writeln
 wrod
 x'y'z
 xdg

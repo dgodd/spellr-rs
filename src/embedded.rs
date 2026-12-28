@@ -1,5 +1,7 @@
 // Bundled data, copied verbatim into the binary: the source files are
-// embedded uncompressed, so no decompression dependency is needed.
+// embedded uncompressed, so no decompression dependency is needed. The key
+// classifier's `data.yml` is not here: build.rs compiles it into tables in
+// `src/key_tuner.rs`.
 
 pub fn embedded(name: &str) -> Option<&'static [u8]> {
     match name {
@@ -18,7 +20,6 @@ pub fn embedded(name: &str) -> Option<&'static [u8]> {
         "wordlists/english/GBz.txt" => Some(include_bytes!("../data/wordlists/english/GBz.txt")),
         "wordlists/english/US.txt" => Some(include_bytes!("../data/wordlists/english/US.txt")),
         "spellr/default_config.yml" => Some(include_bytes!("../data/spellr/default_config.yml")),
-        "spellr/key_tuner/data.yml" => Some(include_bytes!("../data/spellr/key_tuner/data.yml")),
         _ => None,
     }
 }

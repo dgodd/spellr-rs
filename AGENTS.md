@@ -53,8 +53,14 @@ data/spellr/key_tuner/data.yml   <- ../spellr/lib/spellr/key_tuner/data.yml
   there rather than editing `data/` by hand, and commit them together.
 - If an embedded file is added or removed, update the `match` in
   `src/embedded.rs`.
+- `data/spellr/key_tuner/data.yml` is not in that `match`. `build.rs`
+  includes `src/yaml.rs` by `#[path]`, parses the file and writes
+  `CLASSIFIER` tables to `OUT_DIR`, which `src/key_tuner.rs` includes;
+  keep `src/yaml.rs` free of `crate::` imports so the build script can use
+  it. A test checks the tables against parsing the YAML at run time.
 - `SPELLR_LIB=/path/to/tree` makes `src/paths.rs` read a disk tree
-  instead; without it the embedded copy is used.
+  instead, and `NaiveBayes::load` parses that tree's `data.yml`; without
+  it the embedded copy and the compiled tables are used.
 - Project wordlists (`.spellr_wordlists/`) and `.spellr.yml` are read from
   the checked directory, not from the binary.
 
@@ -147,6 +153,7 @@ in `README.md`; do not benchmark debug builds.
 | `src/wordlist.rs`, `src/normalize.rs`, `src/suggest.rs` | membership and suggestions |
 | `src/fx_hash.rs` | fast hasher for the membership caches |
 | `src/key_tuner.rs` | naive-Bayes key heuristic |
+| `build.rs` | compiles `data.yml` into the classifier tables |
 | `src/embedded.rs`, `src/paths.rs`, `data/` | bundled data |
 | `tests/cli.rs` | end-to-end CLI tests (std only) |
 | `bench/bench.py` | differential benchmark harness |

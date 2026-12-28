@@ -64,7 +64,11 @@ data/spellr/key_tuner/data.yml
 ```
 
 They are embedded uncompressed with `include_bytes!`, which needs no
-decompression dependency at the cost of a larger binary (~4.0 MB).
+decompression dependency at the cost of a larger binary (~4.0 MB). The
+exception is `data.yml`: `build.rs` parses it with the crate's own YAML
+reader and compiles it into tables in the binary, so a run does not parse
+it on start-up. With `SPELLR_LIB` set, the tree's `data.yml` is parsed at
+run time instead.
 
 ## Benchmarks
 
@@ -112,6 +116,7 @@ python3 bench/bench.py --synth
 | `src/wordlist.rs`, `src/normalize.rs`, `src/suggest.rs` | membership and suggestions |
 | `src/fx_hash.rs` | fast hasher for the membership caches |
 | `src/key_tuner.rs` | naive-Bayes key heuristic |
+| `build.rs` | compiles `data.yml` into the classifier tables |
 | `src/embedded.rs`, `src/paths.rs`, `data/` | bundled data |
 | `tests/cli.rs` | end-to-end CLI tests |
 | `bench/bench.py` | differential benchmark harness |

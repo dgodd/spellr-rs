@@ -1,3 +1,10 @@
+# Unreleased
+
+- Compile the key classifier's `data.yml` into tables at build time with a
+  std-only `build.rs` instead of parsing the YAML on every run, saving about
+  0.45 ms per run (a one-file run drops from 3.3 ms to 2.8 ms); a
+  `SPELLR_LIB` tree's `data.yml` is still parsed at run time
+
 # v0.20.4
 
 - Respect `.git/info/exclude`, nested `.gitignore` files and the global
