@@ -1,5 +1,16 @@
 namespace spellr.library
 
+/// A packed list's words, one per line.
+priv fn unpacked(packed: str) -> str {
+    let out: str = ""
+    let cursor = spellr.packed.Cursor.new()
+    while cursor.next(packed) {
+        out.push(std.text.from_utf8_slice(cursor.word.view_of()) ?? "")
+        out.push("\n")
+    }
+    out
+}
+
 test "the embedded data matches data/" {
     provide { std.sys.Host } {
         let names: Vec<str> = []
@@ -8,7 +19,9 @@ test "the embedded data matches data/" {
         for name in names {
             let on_disk = std.sys.Fs.read_text(spellr.path.join("data", name))?
             // Regenerate with `blood run spellr.tools.main` when this fails.
-            assert spellr.embedded.embedded(name) == Option<str>.Some(on_disk)
+            let embedded = spellr.embedded.embedded(name) ?? ""
+            let text = if name.starts_with("wordlists/") { unpacked(embedded) } else { embedded }
+            assert text == on_disk
         }
         assert spellr.embedded.embedded("missing.txt") is .None
     }

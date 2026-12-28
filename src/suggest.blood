@@ -12,6 +12,18 @@ priv struct Suggestion {
     distance: i64
 }
 
+/// Buffers reused across the words a suggestion search scores, so scoring a
+/// word allocates nothing.
+pub struct Scratch {
+    chars: Vec<u32>
+    short_flags: Vec<bool>
+    long_flags: Vec<bool>
+}
+
+pub fn Scratch.new() -> Scratch {
+    Scratch { chars: [], short_flags: [], long_flags: [] }
+}
+
 pub fn code_points(text: str, mut out: Vec<u32>) {
     out.clear()
     for c in text.chars() {
@@ -31,27 +43,16 @@ pub fn suggestions(text: str, lists: Vec<spellr.wordlist.Wordlist>, indexes: Vec
 
     let candidates: Vec<Suggestion> = []
     let seen: Set<str> = Set.new()
-    let word_chars: Vec<u32> = []
+    let scratch = Scratch.new()
     for index in indexes {
-        let words: view str = lists[index].text
-        let at: u64 = 0
-        while at < words.len() {
-            let start = at
-            let stop = std.bytes.find_byte(words, at, words.len(), '\n')
-            at = stop + 1
-            let end = stop
-            while end > start && words.byte(end - 1) == '\r' {
-                end -= 1
-            }
-            if end == start {
-                continue
-            }
-            let word: view str = words[start..end]
-            consider(word, term, term_chars, threshold, mut word_chars, mut seen, mut candidates)
+        let cursor = spellr.packed.Cursor.new()
+        while lists[index].next_word(mut cursor) {
+            consider(cursor.word.view_of(), term, term_chars, threshold, mut scratch, mut seen, mut candidates)
         }
     }
     for word in extra {
-        consider(word, term, term_chars, threshold, mut word_chars, mut seen, mut candidates)
+        let bytes: [u8] = word
+        consider(bytes, term, term_chars, threshold, mut scratch, mut seen, mut candidates)
     }
 
     candidates.sort_by { a, b => order(a, b) }
@@ -63,19 +64,41 @@ pub fn suggestions(text: str, lists: Vec<spellr.wordlist.Wordlist>, indexes: Vec
     result
 }
 
-priv fn consider(word: view str, term: str, term_chars: Vec<u32>, threshold: f64, mut word_chars: Vec<u32>, mut seen: Set<str>, mut candidates: Vec<Suggestion>) {
+/// Score `word`, given as bytes so a list's words are not copied, and keep
+/// it when it is similar enough.
+priv fn consider(word: [u8], term: str, term_chars: Vec<u32>, threshold: f64, mut scratch: Scratch, mut seen: Set<str>, mut candidates: Vec<Suggestion>) {
     let score = if std.bytes.cmp(word, term) is .Equal {
         1.0
     } else {
-        code_points(word, mut word_chars)
-        jaro_winkler_chars(word_chars, term_chars)
+        code_points_of(word, mut scratch.chars)
+        jaro_winkler_chars(scratch.chars, term_chars, mut scratch)
     }
-    if score < threshold || seen.contains_str(word) {
+    if score < threshold {
         return
     }
-    let owned: str = word.to_owned()
+    let owned = std.text.from_utf8_slice(word) ?? return
+    if seen.contains_str(owned) {
+        return
+    }
     seen.insert(owned.clone())
     candidates.push(Suggestion { word: owned, similarity: score, distance: -1 })
+}
+
+/// `code_points` for the UTF-8 bytes of a word.
+priv fn code_points_of(bytes: [u8], mut out: Vec<u32>) {
+    out.clear()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let byte = bytes[at]
+        if byte < 128 {
+            out.push(byte.to_u32())
+            at += 1
+        } else {
+            let width = spellr.unicode.utf8_width(byte)
+            out.push(spellr.unicode.char_at(bytes, at))
+            at += if width == 0 { 1 } else { width }
+        }
+    }
 }
 
 /// Most similar first, then by word; incomparable scores tie.
@@ -157,8 +180,10 @@ priv fn reduce_to_misspells(mut suggestions: Vec<Suggestion>, term: Vec<u32>, li
 /// `JaroWinkler.similarity(a, b)` from the jaro_winkler gem 1.7.1: the Jaro
 /// part matches the shorter string against the longer, and the prefix
 /// bonus applies from 0.7 up. Scores match the gem bit for bit.
-pub fn jaro_winkler_chars(a: Vec<u32>, b: Vec<u32>) -> f64 {
-    let jaro = if a.len() > b.len() { jaro_chars(b, a) } else { jaro_chars(a, b) }
+/// The match flags go in `scratch`; its `chars` are left alone, so `a` may
+/// be them.
+pub fn jaro_winkler_chars(a: Vec<u32>, b: Vec<u32>, mut scratch: Scratch) -> f64 {
+    let jaro = if a.len() > b.len() { jaro_chars(b, a, mut scratch) } else { jaro_chars(a, b, mut scratch) }
     if jaro < 0.7 {
         return jaro
     }
@@ -173,7 +198,7 @@ pub fn jaro_winkler_chars(a: Vec<u32>, b: Vec<u32>) -> f64 {
 }
 
 /// The Jaro similarity of `a`, no longer than `b`, and `b`.
-priv fn jaro_chars(a: Vec<u32>, b: Vec<u32>) -> f64 {
+priv fn jaro_chars(a: Vec<u32>, b: Vec<u32>, mut scratch: Scratch) -> f64 {
     let a_size = a.len()
     let b_size = b.len()
     if a_size == 0 || b_size == 0 {
@@ -181,8 +206,8 @@ priv fn jaro_chars(a: Vec<u32>, b: Vec<u32>) -> f64 {
     }
     let longest = std.num.max(a_size, b_size)
     let window = if longest / 2 > 0 { longest / 2 - 1 } else { 0 }
-    let a_matched: Vec<bool> = std.Vec.filled(a_size, false)
-    let b_matched: Vec<bool> = std.Vec.filled(b_size, false)
+    reset(mut scratch.short_flags, a_size)
+    reset(mut scratch.long_flags, b_size)
 
     let matches: u64 = 0
     let i: u64 = 0
@@ -191,9 +216,9 @@ priv fn jaro_chars(a: Vec<u32>, b: Vec<u32>) -> f64 {
         let stop = std.num.min(i + window + 1, b_size)
         let j = start
         while j < stop {
-            if !b_matched[j] && a[i] == b[j] {
-                a_matched[i] = true
-                b_matched[j] = true
+            if !scratch.long_flags[j] && a[i] == b[j] {
+                scratch.short_flags[i] = true
+                scratch.long_flags[j] = true
                 matches += 1
                 break
             }
@@ -209,8 +234,8 @@ priv fn jaro_chars(a: Vec<u32>, b: Vec<u32>) -> f64 {
     let k: u64 = 0
     i = 0
     while i < a_size {
-        if a_matched[i] {
-            while k < b_size && !b_matched[k] {
+        if scratch.short_flags[i] {
+            while k < b_size && !scratch.long_flags[k] {
                 k += 1
             }
             if k < b_size && a[i] != b[k] {
@@ -224,6 +249,14 @@ priv fn jaro_chars(a: Vec<u32>, b: Vec<u32>) -> f64 {
 
     let m = matches.to_f64()
     (m / a_size.to_f64() + m / b_size.to_f64() + (m - transpositions.to_f64()) / m) / 3.0
+}
+
+/// `flags` as `count` falses, reusing its storage.
+priv fn reset(mut flags: Vec<bool>, count: u64) {
+    flags.clear()
+    for _ in 0..count {
+        flags.push(false)
+    }
 }
 
 /// The cap the gem's `DamerauLevenshtein.distance` takes by default: once

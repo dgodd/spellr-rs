@@ -1,24 +1,17 @@
 namespace spellr.wordlist
 
-/// The non-empty lines, decoded, for suggestions.
+/// The words, in order.
 priv fn words_in(w: Wordlist) -> Vec<str> {
     let result: Vec<str> = []
-    let text: view str = w.text
-    let at: u64 = 0
-    while at < text.len() {
-        let start = at
-        let stop = std.bytes.find_byte(text, at, text.len(), '\n')
-        at = stop + 1
-        let end = trim_cr_end(text, start, stop)
-        if end > start {
-            result.push(text[start..end].clone())
-        }
+    let cursor = spellr.packed.Cursor.new()
+    while w.next_word(mut cursor) {
+        result.push(std.text.from_utf8_slice(cursor.word.view_of()) ?? "")
     }
     result
 }
 
 priv fn listed(text: str) -> Wordlist {
-    Wordlist { label: "test", source: .Bundled, text: text.clone() }
+    Wordlist { label: "test", source: .Bundled, text: text.clone(), packed: false }
 }
 
 test "membership handles CRLF and a missing trailing newline" {

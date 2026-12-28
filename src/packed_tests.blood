@@ -1,0 +1,96 @@
+namespace spellr.packed
+
+/// The text `pack` was given, one word per line.
+priv fn unpack(packed: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let cursor = Cursor.new()
+    while cursor.next(packed) {
+        out.push_bytes(cursor.word.view_of())
+        out.push_byte('\n')
+    }
+    std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn word_list(count: u64, step: u64) -> Vec<str> {
+    let words: Vec<str> = []
+    for index in 0..count {
+        let word: str = "w"
+        let n = index * step
+        // Shared prefixes of every length, and runs that share nothing.
+        if index % 7 == 0 {
+            word.push("x")
+        }
+        if n < 10 { word.push("000") } else if n < 100 { word.push("00") } else if n < 1000 { word.push("0") }
+        word.push_u64(n)
+        words.push(word)
+    }
+    words.sort()
+    words
+}
+
+test "packing round-trips and shares prefixes" {
+    let words = word_list(500, 2)
+    let text = std.text.join(words, "\n")
+    text.push("\n")
+    let packed = pack(text)
+    assert unpack(packed) == text
+    assert packed.len() < text.len()
+    // A restart at least every RESTART_EVERY words.
+    let since: u64 = 0
+    for line in packed.lines() {
+        if line.is_empty() {
+            continue
+        }
+        if line.byte(0) == WHOLE {
+            since = 0
+        } else {
+            since += 1
+        }
+        assert since < RESTART_EVERY
+    }
+}
+
+test "packed membership agrees with the plain search" {
+    let words = word_list(700, 2)
+    let text = std.text.join(words, "\n")
+    text.push("\n")
+    let packed = pack(text)
+    for index in 0u64..1400 {
+        for prefix in ["w", "wx"] {
+            let term: str = prefix.clone()
+            if index < 10 { term.push("000") } else if index < 100 { term.push("00") } else if index < 1000 { term.push("0") }
+            term.push_u64(index)
+            assert includes(packed, term) == spellr.wordlist.includes(text, term)
+        }
+    }
+    for absent in ["", "a", "w", "wx", "w00000", "zzz", "\u{e9}"] {
+        assert !includes(packed, absent)
+    }
+    for word in words {
+        assert includes(packed, word)
+    }
+}
+
+test "packing keeps characters whole and handles small lists" {
+    // `\u{e9}` and `\u{e8}` share their first byte; the shared prefix stops
+    // before it, so the packed text is still UTF-8.
+    let text: str = "caf\u{e8}\ncaf\u{e9}\ncafe\u{301}\n"
+    let packed = pack(text)
+    assert unpack(packed) == text
+    assert includes(packed, "caf\u{e9}")
+    assert !includes(packed, "caf")
+    assert pack("") == ""
+    assert !includes(pack(""), "a")
+    assert includes(pack("only\n"), "only")
+    assert !includes(pack("only\n"), "onl")
+    assert unpack(pack("b\r\n\r\na\n")) == "b\na\n"
+}
+
+test "a word holding the restart byte is still found" {
+    let packed = pack("a!b\na!c\nab\nb!\n")
+    for word in ["a!b", "a!c", "ab", "b!"] {
+        assert includes(packed, word)
+    }
+    assert !includes(packed, "a!")
+    assert !includes(packed, "b")
+}

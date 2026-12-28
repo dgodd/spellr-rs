@@ -1,6 +1,7 @@
 // Wordlists: sorted, newline-separated words, searched in place. Bundled
-// lists are the embedded text (or a SPELLR_LIB tree); project lists live in
-// `.spellr_wordlists/` and can have words added.
+// lists are the embedded text, packed (see `spellr.packed`), or a SPELLR_LIB
+// tree's plain files; project lists live in `.spellr_wordlists/` and can
+// have words added.
 namespace spellr.wordlist
 
 pub enum Source {
@@ -13,15 +14,17 @@ pub struct Wordlist {
     pub source: Source
     /// The list's text; empty when the file is missing.
     pub text: str
+    /// Whether `text` is in `spellr.packed` form, as embedded lists are.
+    pub packed: bool
 }
 
 pub fn Wordlist.bundled(lib: spellr.library.Library, relative: str) -> Wordlist needs { std.sys.Fs } {
     let text = lib.read(relative) ?? ""
-    Wordlist { label: relative.clone(), source: .Bundled, text }
+    Wordlist { label: relative.clone(), source: .Bundled, text, packed: lib.is_embedded() }
 }
 
 pub fn Wordlist.project(path: str, label: str) -> Wordlist needs { std.sys.Fs } {
-    Wordlist { label: label.clone(), source: .Project(path.clone()), text: read_project(path) }
+    Wordlist { label: label.clone(), source: .Project(path.clone()), text: read_project(path), packed: false }
 }
 
 priv fn read_project(path: str) -> str needs { std.sys.Fs } {
@@ -74,7 +77,28 @@ pub fn includes(text: [u8], needle: [u8]) -> bool {
 }
 
 pub fn Wordlist.includes(w: Wordlist, term: str) -> bool {
-    includes(w.text, term)
+    if w.packed { spellr.packed.includes(w.text, term) } else { includes(w.text, term) }
+}
+
+/// Move `cursor` to the list's next word, for suggestions; false at the
+/// end. Start from `spellr.packed.Cursor.new()`.
+pub fn Wordlist.next_word(w: Wordlist, mut cursor: spellr.packed.Cursor) -> bool {
+    if w.packed {
+        return cursor.next(w.text)
+    }
+    let text: [u8] = w.text
+    while cursor.at < text.len() {
+        let start = cursor.at
+        let stop = std.bytes.find_byte(text, start, text.len(), '\n')
+        cursor.at = stop + 1
+        let end = trim_cr_end(text, start, stop)
+        if end > start {
+            cursor.word.clear()
+            cursor.word.push_bytes(text[start..end])
+            return true
+        }
+    }
+    false
 }
 
 /// Adds `term` (normalised) to the file of a project list, read afresh,

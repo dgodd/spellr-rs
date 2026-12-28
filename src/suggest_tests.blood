@@ -8,7 +8,8 @@ priv fn jaro_winkler(first: str, second: str) -> f64 {
     code_points(first, mut a)
     let b: Vec<u32> = []
     code_points(second, mut b)
-    jaro_winkler_chars(a, b)
+    let scratch = Scratch.new()
+    jaro_winkler_chars(a, b, mut scratch)
 }
 
 priv fn distance(first: str, second: str) -> u64 {

@@ -1,5 +1,6 @@
 // Regenerates `src/embedded_data.blood` from `data/`: every bundled file as
-// a raw string constant and a lookup by its name under `data/`. Blood has no
+// a raw string constant, the wordlists packed by `spellr.packed`, and a
+// lookup by its name under `data/`. Blood has no
 // build scripts, so the generated file is committed; run this after copying
 // new data from the Ruby original:
 //
@@ -70,7 +71,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         }
         out.push_str("    .None\n}\n")
         for name in names {
-            let text = std.sys.Fs.read_text(spellr.path.join("data", name))?
+            let plain = std.sys.Fs.read_text(spellr.path.join("data", name))?
+            // Wordlists are packed; `spellr.packed` searches them in place.
+            let text = if name.starts_with("wordlists/") { spellr.packed.pack(plain) } else { plain }
             let constant = constant_name(name)
             let hashes = fence(text)
             out.push_str("\npriv const $constant: str = r$hashes\"")

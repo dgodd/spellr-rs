@@ -1,0 +1,128 @@
+// The packed form of a sorted wordlist, as the bundled lists are embedded:
+// each word on its own line, written as one byte giving how many leading
+// bytes it shares with the word before (`!` for none, `"` for one, ...) and
+// then the rest of the word. Every `RESTART_EVERY`th word, and any word
+// sharing nothing, is written whole, after `!`, so a search can start from
+// it. The packed lists take 47% of the plain text's bytes, and are searched
+// in place: binary search over the whole words, then a short scan.
+namespace spellr.packed
+
+/// The first byte of a word written whole.
+pub const WHOLE: u8 = '!'
+
+/// How often a word is written whole whatever it shares.
+pub const RESTART_EVERY: u64 = 16
+
+/// The most bytes a line can share, keeping its first byte printable.
+priv const MAX_SHARED: u64 = 90
+
+/// Pack the sorted lines of `text`, dropping empty lines and carriage
+/// returns. A shared prefix ends on a character boundary, so the packed
+/// text is UTF-8 as well.
+pub fn pack(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let previous: view str = ""
+    let count: u64 = 0
+    for line in text.lines() {
+        let word: view str = trim_cr(line)
+        if word.is_empty() {
+            continue
+        }
+        let shared: u64 = 0
+        if count % RESTART_EVERY != 0 {
+            let limit = std.num.min(std.num.min(word.len(), previous.len()), MAX_SHARED)
+            while shared < limit && word.byte(shared) == previous.byte(shared) {
+                shared += 1
+            }
+            while shared > 0 && shared < word.len() && (word.byte(shared) & 0xC0) == 0x80 {
+                shared -= 1
+            }
+        }
+        let bytes: [u8] = word
+        out.push_byte(WHOLE + shared.to_u8())
+        out.push_bytes(bytes[shared..])
+        out.push_byte('\n')
+        previous = word
+        count += 1
+    }
+    std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn trim_cr(line: view str) -> view str from { line } {
+    let end = line.len()
+    while end > 0 && line.byte(end - 1) == '\r' {
+        end -= 1
+    }
+    line[0..end]
+}
+
+/// Walks the words of a packed list in order.
+pub struct Cursor {
+    at: u64
+    /// The current word's bytes, reused from word to word.
+    pub word: std.bytes.Bytes
+}
+
+pub fn Cursor.new() -> Cursor {
+    Cursor { at: 0, word: std.bytes.Bytes.new() }
+}
+
+/// Move to the next word, in `word`; false at the end.
+pub fn Cursor.next(mut c: Cursor, packed: [u8]) -> bool {
+    if c.at >= packed.len() {
+        return false
+    }
+    let stop = std.bytes.find_byte(packed, c.at, packed.len(), '\n')
+    let shared = (packed[c.at] - WHOLE).to_u64()
+    c.word.truncate(shared)
+    c.word.push_bytes(packed[c.at + 1..stop])
+    c.at = stop + 1
+    true
+}
+
+/// The start of the first whole word at or after `from`, before `limit`;
+/// `limit` when there is none. `from` may be inside a line. `WHOLE` starts
+/// no other line and no bundled word holds it, so one search finds it; one
+/// that is not at a line start is passed over.
+priv fn next_whole(packed: [u8], from: u64, limit: u64) -> u64 {
+    let at = std.bytes.find_byte(packed, from, limit, WHOLE)
+    while at < limit && at > 0 && packed[at - 1] != '\n' {
+        at = std.bytes.find_byte(packed, at + 1, limit, WHOLE)
+    }
+    at
+}
+
+/// Whether the packed list holds `needle`.
+pub fn includes(packed: [u8], needle: [u8]) -> bool {
+    // `low` is a whole word no greater than `needle` (or the first), and
+    // every whole word from `high` on is greater.
+    let low: u64 = 0
+    let high = packed.len()
+    loop {
+        let middle = low + (high - low) / 2
+        if middle == low {
+            break
+        }
+        let whole = next_whole(packed, middle, high)
+        if whole >= high {
+            high = middle
+            continue
+        }
+        let stop = std.bytes.find_byte(packed, whole, packed.len(), '\n')
+        match std.bytes.cmp(packed[whole + 1..stop], needle) {
+            .Equal => return true,
+            .Less => low = whole,
+            .Greater => high = whole,
+        }
+    }
+    // The words from `low` up to the next whole word.
+    let cursor = Cursor { at: low, word: std.bytes.Bytes.new() }
+    while cursor.next(packed) {
+        match std.bytes.cmp(cursor.word.view_of(), needle) {
+            .Equal => return true,
+            .Greater => return false,
+            .Less => (),
+        }
+    }
+    false
+}

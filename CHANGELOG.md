@@ -1,5 +1,12 @@
 # Unreleased
 
+- Pack the bundled wordlists, storing each word as the bytes it shares
+  with the one before and the rest, with every 16th word whole, and search
+  them in place: the binary shrinks from 4.3 MB to 2.5 MB at the same
+  checking speed
+- Score suggestions without allocating per word, reusing the Jaro-Winkler
+  match flags: autocorrect and interactive runs are about 15% faster
+
 Differences from Ruby that 0.20.6 and 0.21.0 shared, found by fuzzing
 against `ruby exe/spellr` and fixed to match it:
 

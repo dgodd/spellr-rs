@@ -56,8 +56,10 @@ data/spellr/key_tuner/data.yml   <- ../spellr/lib/spellr/key_tuner/data.yml
 
 - `../spellr` is the source of truth for the data. Copy changes from
   there rather than editing `data/` by hand.
-- Blood has no build scripts, so `src/embedded_data.blood` (3.4 MB, raw
-  string constants and a lookup by name) is generated and committed. After
+- Blood has no build scripts, so `src/embedded_data.blood` (1.7 MB, raw
+  string constants and a lookup by name) is generated and committed. Its
+  wordlists are packed by `spellr.packed.pack`; the YAML files are not.
+  After
   changing `data/`, run `blood run spellr.tools.main` and commit both; the
   `library` test fails while they disagree. The tool is part of the
   package, so the old generated file must exist for it to compile.
@@ -176,10 +178,15 @@ these properties when changing them:
 - `LineTokenizer.next_term` sets a byte range (`term_start`, `term_end`)
   and reuses the tokenizer's buffers; do not allocate a `str` per
   candidate word.
-- `Wordlist` binary-searches the raw text in place; do not build a line
-  index or split it on load. The 2.6 MB english list is used on every run.
-  `spellr.suggest.suggestions` scans the text in place too and copies only
-  candidates above the threshold.
+- `Wordlist` searches its text in place, packed (`spellr.packed.includes`)
+  or plain (`spellr.wordlist.includes`); do not build a line index or
+  unpack on load. The english list is used on every run. A packed search
+  finds the next whole word with one `find_byte` for `!`, which starts no
+  other line and no bundled word holds; keep it that way.
+- `spellr.suggest.suggestions` walks a list with a reused
+  `spellr.packed.Cursor`, scores bytes without copying them, keeps its
+  Jaro-Winkler flags in a `Scratch`, and copies only candidates above the
+  threshold: scoring a word allocates nothing.
 - Every file is matched against every language's patterns. `pattern`
   compiles plain names and `*.ext` to `==` and `ends_with`; `check_one`
   hands the contents it read to the file's first line so shebang rules do
@@ -215,6 +222,7 @@ given directories. Current figures are in `README.md`.
 | `src/key_tuner.blood` | naive-Bayes key heuristic |
 | `src/text.blood`, `src/unicode.blood` | whitespace, trimming, case tables |
 | `src/library.blood`, `src/embedded_data.blood`, `data/` | bundled data |
+| `src/packed.blood` | the packed form of the bundled wordlists |
 | `src/tools/embed.blood` | regenerates `src/embedded_data.blood` |
 | `src/*_tests.blood` | unit tests; `src/cli_e2e_tests.blood` runs the binary |
 | `bench/bench.py` | differential benchmark harness |
